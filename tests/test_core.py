@@ -342,3 +342,12 @@ def test_startup_request_only_touches_existing_machine_entries(monkeypatch):
     assert system.apply_startup_request(["on", "Run32", "U"]) == 1
     assert system.apply_startup_request(["x", "Run32", "A b"]) == 2
     assert done == [("A b", True)]
+
+
+def test_app_location(tmp_path):
+    make(tmp_path / "Office/a.exe")
+    office = str(tmp_path / "Office")
+    assert os.path.normcase(system.app_location(app("x", loc=office))) == os.path.normcase(office)
+    assert system.app_location(app("x", cmd="MsiExec.exe /X{1}")) is None
+    windows = os.environ["SystemRoot"]
+    assert system.app_location(app("x", cmd=f'"{windows}\\System32\\msiexec.exe" /X')) is None

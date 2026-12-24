@@ -41,7 +41,7 @@ QMenu::item:selected { background: #d9eeea; }
 QMenu::item:disabled { color: #93a19f; }
 QCheckBox { spacing: 7px; }
 QCheckBox:focus { color: #0b7a68; }
-QHeaderView::section { background: #eef3f2; border: none; padding: 7px 6px; color: #5b6b69; }
+QHeaderView::section { background: #eef3f2; border: none; border-right: 1px solid #b4c4c1; padding: 7px 6px; color: #5b6b69; }
 QProgressBar { background: #e3ebe9; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; }
 QProgressBar::chunk { background: #0b7a68; border-radius: 4px; }
 QProgressBar[level="high"]::chunk { background: #c8442f; }

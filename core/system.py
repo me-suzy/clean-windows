@@ -249,6 +249,21 @@ def app_folder(app, climb=True):
     return None
 
 
+def app_location(app):
+    """Folderul de arătat utilizatorului; spre deosebire de app_folder, poate fi comun (Office)."""
+    if folder := app_folder(app):
+        return os.path.realpath(folder)
+    windir = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows")) + "\\"
+    icon = re.sub(r",-?\d+$", "", app.icon.strip()).strip('"')
+    for path in (app.location.strip().strip('"'), os.path.dirname(icon),
+                 os.path.dirname(split_command(app.uninstall)[0])):
+        path = os.path.expandvars(path)
+        if (os.path.isabs(path) and os.path.isdir(path)
+                and not (os.path.normcase(path) + "\\").startswith(windir)):
+            return os.path.realpath(path)
+    return None
+
+
 def find_app(item, apps):
     """Aplicația instalată căreia îi aparține intrarea de pornire, sau None."""
     target = os.path.normcase(os.path.realpath(startup_target(item)))

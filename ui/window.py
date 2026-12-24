@@ -4,9 +4,9 @@ import time
 
 import psutil
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PyQt5.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
-                             QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                             QPushButton, QStackedWidget, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                              QWidget)
 
 from core import files, junk, system
@@ -73,15 +73,65 @@ def button(text, slot, primary=False):
     return b
 
 
+class Tree(QTreeWidget):
+    """Tabel cu coloane care se pot trage. O coloană umple spațiul liber până când tragi tu de ele."""
+    held = pyqtSignal(object, object)  # rând, poziție: clic ținut apăsat
+    HOLD_MS = 3000
+
+    def __init__(self, stretch):
+        super().__init__()
+        self.stretch, self.fitting, self.manual = stretch, False, False
+        self.header().sectionResized.connect(self._resized)
+        self.pressed_item = self.pressed_at = None
+        self.hold = QTimer(self)
+        self.hold.setSingleShot(True)
+        self.hold.timeout.connect(lambda: self.held.emit(self.pressed_item, self.pressed_at))
+
+    def _resized(self, *_):
+        if not self.fitting:
+            self.manual = True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.manual:
+            others = sum(self.columnWidth(i) for i in range(self.columnCount()) if i != self.stretch)
+            self.fitting = True
+            self.setColumnWidth(self.stretch, max(120, self.viewport().width() - others))
+            self.fitting = False
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        self.pressed_item = self.itemAt(event.pos()) if event.button() == Qt.LeftButton else None
+        if self.pressed_item:
+            self.pressed_at = event.globalPos()
+            self.hold.start(self.HOLD_MS)
+
+    def mouseMoveEvent(self, event):
+        if self.itemAt(event.pos()) is not self.pressed_item:
+            self.hold.stop()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self.hold.stop()
+        super().mouseReleaseEvent(event)
+
+    def clear(self):
+        self.hold.stop()
+        self.pressed_item = None
+        super().clear()
+
+
 def make_tree(headers, widths, stretch=0):
-    t = QTreeWidget()
+    t = Tree(stretch)
     t.setHeaderLabels(headers)
     t.setAlternatingRowColors(True)
     t.setUniformRowHeights(True)
     t.header().setStretchLastSection(False)
+    t.header().setSectionResizeMode(QHeaderView.Interactive)
+    t.fitting = True
     for i, w in enumerate(widths):
         t.setColumnWidth(i, w)
-    t.header().setSectionResizeMode(stretch, QHeaderView.Stretch)
+    t.fitting = False
     return t
 
 
@@ -738,7 +788,7 @@ class AppsPage(UninstallPage):
         self.remove_btn.setEnabled(False)
         self.row(self.filter, button("Reîncarcă", self.activated), self.remove_btn)
         self.tree = make_tree(["Nume", "Versiune", "Producător", "Dimensiune", "Instalat"],
-                              [300, 120, 180, 100, 100])
+                              [300, 120, 170, 115, 100])
         self.tree.setRootIsDecorated(False)
         self.tree.setSortingEnabled(True)
         self.tree.sortByColumn(0, Qt.AscendingOrder)
@@ -746,8 +796,18 @@ class AppsPage(UninstallPage):
             lambda: self.remove_btn.setEnabled(bool(self.tree.selectedItems())))
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.menu)
+        self.tree.held.connect(self.show_location)
         self.box.addWidget(self.tree)
         self.box.addWidget(self.status)
+
+    def show_location(self, row, pos):
+        text = system.app_location(row.data(0, ROLE)) or "Locația nu este cunoscută"
+        self.status.setText(text)
+        QToolTip.showText(pos, text, self.tree, self.tree.rect(), 15000)
+
+    def copy_location(self, folder):
+        QApplication.clipboard().setText(folder)
+        self.status.setText(f"Copiat: {folder}")
 
     def activated(self):
         apps = system.list_apps()
@@ -757,6 +817,7 @@ class AppsPage(UninstallPage):
             row = Row(self.tree, [a.name, a.version, a.publisher, human(a.size) if a.size else "", a.installed])
             row.setData(0, ROLE, a)
             row.setData(3, SORT, a.size)
+            row.setToolTip(0, a.name)
             row.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.setSortingEnabled(True)
         self.apply_filter()
@@ -786,11 +847,17 @@ class AppsPage(UninstallPage):
         if not row:
             return
         self.tree.setCurrentItem(row)
-        folder = system.app_folder(row.data(0, ROLE))
+        self.build_menu(row).exec_(self.tree.viewport().mapToGlobal(pos))
+
+    def build_menu(self, row):
+        folder = system.app_location(row.data(0, ROLE))
         m = QMenu(self)
+        m.addAction("Deschide locația" if folder else "Locație necunoscută",
+                    lambda: os.startfile(folder)).setEnabled(bool(folder))
+        m.addAction("Copiază locația", lambda: self.copy_location(folder)).setEnabled(bool(folder))
+        m.addSeparator()
         m.addAction("Dezinstalează", self.uninstall)
-        m.addAction("Deschide folderul", lambda: os.startfile(folder)).setEnabled(bool(folder))
-        m.exec_(self.tree.viewport().mapToGlobal(pos))
+        return m
 
     def apply_filter(self, *_):
         q = self.filter.text().lower()

@@ -6,11 +6,12 @@ Python și PowerShell se rulează direct; fișierele `.sh` au nevoie de Git Bash
 
 | Script | Ce face |
 |---|---|
-| `verifica_tot.sh` | Rulează în paralel testele, `capturi.py`, `test_dezinstalare.py` și `test_bife.py` |
+| `verifica_tot.sh` | Rulează în paralel testele, `capturi.py`, `test_dezinstalare.py`, `test_bife.py` și `test_aplicatii.py` |
 | `ruleaza_teste.ps1` | Testele automate |
 | `capturi.py` | Trece prin interfață și salvează capturi în `capturi/` |
 | `test_dezinstalare.py` | Dezinstalează din interfață un program fals, creat de script |
 | `test_bife.py` | Dă clicuri reale pe bifele din Pornire automată, cu intrări false |
+| `test_aplicatii.py` | Trage coloanele și verifică locația programului în pagina Aplicații |
 | `imbina_capturi.py` | Unește capturile într-o imagine |
 | `test_lansator.ps1` | Pornește și închide aplicația prin `Porneste.bat` |
 
@@ -34,4 +35,4 @@ Verificările lasă fișiere mici de probă în Coșul de reciclare. Capturile a
 
 Modificările făcute în cod, în ordine. Sunt deja aplicate, iar la o nouă rulare nu mai schimbă nimic:
 `ajustari_aplicate.py`, `adauga_categorii.py`, `adauga_discuri.py`, `adauga_marimi.py`,
-`adauga_dezinstalare.py`, `corectii_aplicate.py`, `repara_bife.py`.
+`adauga_dezinstalare.py`, `corectii_aplicate.py`, `repara_bife.py`, `adauga_locatie.py`.
