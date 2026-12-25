@@ -15,10 +15,11 @@ s.set_startup(user, False)
 
 def listing():
     user.enabled, machine.enabled = s._is_enabled(s.HKCU, user.approved_key, user.name), state["machine"]
-    return [user, machine]
+    return [user] if state.get("gone") else [user, machine]
 def request(item, want):
     asked.append(want)
-    if allow[0]: state["machine"] = want
+    if want == "remove": state["gone"] = allow[0]
+    elif allow[0]: state["machine"] = want
     return allow[0]
 s.list_startup, s.request_startup = listing, request
 s.startup_enabled = lambda i: state["machine"]
@@ -39,6 +40,12 @@ try:
     allow[0] = False
     assert click(1) and state["machine"]; print("permisiune refuzata:", page.status.text())
     assert asked == [True, False]
+    w.ask = lambda *a: True
+    page.tree.setCurrentItem(page.tree.topLevelItem(1)); page.remove_btn.click(); QTest.qWait(300)
+    assert page.tree.topLevelItemCount() == 2; print("scoatere refuzata:", page.status.text())
+    allow[0] = True
+    page.tree.setCurrentItem(page.tree.topLevelItem(1)); page.remove_btn.click(); QTest.qWait(300)
+    assert page.tree.topLevelItemCount() == 1; print("scoatere acceptata:", page.status.text())
     print("OK"); win.close()
 finally:
     s.winreg.DeleteKey(s.HKCU, KEY + r"\Run"); s.winreg.DeleteKey(s.HKCU, KEY)

@@ -1,6 +1,6 @@
 """Test cap-coada in interfata, cu un program fals creat si sters de script.
-Programul fals are intrare de pornire, dezinstalator propriu si lasa un fisier in urma."""
-import os, subprocess, sys, tempfile, time, winreg as wr
+Programul fals isi uita la dezinstalare un fisier si intrarea de pornire, ca Wondershare."""
+import os, shutil, subprocess, sys, tempfile, time, winreg as wr
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP)
 from PyQt5.QtWidgets import QApplication
@@ -8,13 +8,17 @@ import ui.window as w
 from core import system
 
 KEY = system.UNINSTALL + r"\CleanProgramFals"
-folder = os.path.join(tempfile.mkdtemp(prefix="cleantest"), "Program Fals")
-os.makedirs(folder)
+firm = os.path.join(os.environ["LOCALAPPDATA"], "Firma Falsa Clean")
+data = os.path.join(os.environ["APPDATA"], "Firma Falsa Clean")  # resturi in alt loc
+folder = os.path.join(firm, "Program Fals")
+os.makedirs(folder); os.makedirs(data)
+open(os.path.join(data, "setari.ini"), "w").write("x")
 for n in ("fals.exe", "rest.log"):
     open(os.path.join(folder, n), "w").write("x")
 bat = os.path.join(folder, "uninstall.bat")
+system.BACKUPS = tempfile.mkdtemp(prefix="cleantest")
 open(bat, "w").write(f'@del "{folder}\\fals.exe"\n@reg delete "HKCU\\{KEY}" /f >nul\n'
-                     f'@reg delete "HKCU\\{system.RUN}" /v CleanFals /f >nul\n')
+                     '')
 try:
     with wr.CreateKey(wr.HKEY_CURRENT_USER, KEY) as k:
         for n, v in (("DisplayName", "Program Fals"), ("UninstallString", f'"{bat}"'), ("InstallLocation", folder)):
@@ -24,6 +28,8 @@ try:
     app = QApplication([]); win = w.MainWindow(); win.show(); win.go(4)
     page = win.pages[4]
     asked = []
+    shown = []
+    w.choose_leftovers = lambda parent, items, folders: shown.extend(folders) or [f for f, _ in folders if f in (firm, data)]
     w.ask = lambda parent, title, text, action: asked.append(title) or True
 
     def select(name):
@@ -41,10 +47,15 @@ try:
     t = time.time()
     while len(asked) < 2 and time.time() - t < 25:
         app.processEvents(); time.sleep(.02)
-    app.processEvents()
+    while "Linii scoase" not in page.status.text() and time.time() - t < 30:
+        app.processEvents(); time.sleep(.02)
     print(asked, page.status.text())
     assert asked == ["Dezinstalare", "Resturi"] and not os.path.exists(folder) and not select("CleanFals")
+    print([f for f, _ in shown])
+    assert {f for f, _ in shown} == {firm, data} and not os.path.exists(data) and not os.path.exists(firm)
+    assert len(os.listdir(system.BACKUPS)) == 1
     print("OK"); win.close()
 finally:
+    shutil.rmtree(firm, ignore_errors=True); shutil.rmtree(data, ignore_errors=True)  # create mai sus
     subprocess.run(["reg", "delete", "HKCU\\" + KEY, "/f"], capture_output=True)
     subprocess.run(["reg", "delete", "HKCU\\" + system.RUN, "/v", "CleanFals", "/f"], capture_output=True)

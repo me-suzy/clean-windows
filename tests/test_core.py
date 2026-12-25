@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from core import files, junk, system
+from core import files, junk, leftovers, system
 
 OLD = time.time() - 10 * junk.DAY
 
@@ -400,6 +400,78 @@ def test_startup_request_only_touches_existing_machine_entries(monkeypatch):
     assert system.apply_startup_request(["on", "Run32", "U"]) == 1
     assert system.apply_startup_request(["x", "Run32", "A b"]) == 2
     assert done == [("A b", True)]
+    removed = []
+    monkeypatch.setattr(system, "remove_startup", lambda i, folder: removed.append(i.name))
+    assert system.apply_startup_request(["remove", "Run32", "U"]) == 1
+    assert system.apply_startup_request(["remove", "Run32", "A b"]) == 0
+    assert removed == ["A b"] and done == [("A b", True)]
+
+
+def test_startup_orphan_only_when_certain(tmp_path):
+    exe = make(tmp_path / "a b/x.exe")
+    missing = next(d for d in "QRSTUVWXYZ" if not os.path.exists(d + ":\\"))
+    assert not system.startup_orphan(startup(f'"{exe}" -y'))
+    assert system.startup_orphan(startup(f'"{tmp_path}\\lipsa\\x.exe" -y'))
+    for unsure in ("fpplock.exe", missing + r":\p\x.exe", r"\\server\p\x.exe",
+                   r"C:\Program Files\Ceva fara extensie -y", r"C:\Windows\System32\lipsa123.exe"):
+        assert not system.startup_orphan(startup(unsure)), unsure
+
+
+@pytest.fixture
+def fake_pc(fake_home, monkeypatch):
+    for var, sub in (("ProgramFiles", "PF"), ("ProgramFiles(x86)", "PF86"), ("ProgramData", "PD")):
+        (fake_home / sub).mkdir()
+        monkeypatch.setenv(var, str(fake_home / sub))
+    monkeypatch.setattr(system, "list_apps", lambda: [])
+    monkeypatch.setattr(system, "list_startup", lambda: [])
+    return fake_home
+
+
+def test_leftovers_of_vanished_program(fake_pc):
+    make(fake_pc / "PD/Oray/AweSun/x.ini")
+    make(fake_pc / "Roaming/Oray/AweSun/x")
+    make(fake_pc / "Roaming/Shanghai Best Oray Co/AweSun/x")
+    make(fake_pc / "Roaming/Shanghai Best Oray Co/Altceva/x")
+    make(fake_pc / "Roaming/OrayAlt/x")
+    make(fake_pc / "Local/Temp/x")
+    found = leftovers.find([str(fake_pc / "PF/Oray/SunLogin/AweSun.exe")])
+    assert {os.path.relpath(f, fake_pc) for f in found} == {
+        r"PD\Oray", r"Roaming\Oray", r"Roaming\Shanghai Best Oray Co\AweSun"}
+
+
+def test_leftovers_keep_other_programs_of_same_vendor(fake_pc, monkeypatch):
+    make(fake_pc / "Local/Wondershare/WSHelper/x")
+    make(fake_pc / "Local/Wondershare/Filmora/filmora.exe")
+    make(fake_pc / "PD/Wondershare/Common/x")
+    filmora = system.App("Filmora 13", "", "Wondershare Software", 0, "", "x.exe",
+                         str(fake_pc / "Local/Wondershare/Filmora"))
+    monkeypatch.setattr(system, "list_apps", lambda: [filmora])
+    exe = str(fake_pc / "PF86/Common Files/Wondershare/Wondershare Helper Compact/WSHelper.exe")
+    (fake_pc / "PF86/Common Files").mkdir()
+    assert leftovers.find([exe]) == [str(fake_pc / "Local/Wondershare/WSHelper")]
+
+
+@pytest.mark.parametrize("exe", [r"Local\Temp\abc\Prog.exe", r"PF\Microsoft\Windows\Prog.exe",
+                                 r"Desktop\Prog\Prog.exe", r"PF\Prog.exe"])
+def test_leftovers_only_from_program_folders(fake_pc, exe):
+    for d in ("Local/Temp", "Local/Microsoft", "Roaming/Prog", "PD/Windows"):
+        make(fake_pc / d / "x")
+    assert leftovers.find([str(fake_pc / exe)]) == []
+
+
+def test_purge_request_refuses_unrelated_folders(fake_pc, monkeypatch):
+    keep, junk_dir = make(fake_pc / "PD/Valoros/x"), make(fake_pc / "PD/Firma/x")
+    dead = system.StartupItem("Mort", str(fake_pc / "PF/Firma/Produs/mort1.exe"), "", system.HKLM,
+                              system.APPROVED + r"\Run", kind=1)
+    removed = []
+    monkeypatch.setattr(system, "list_startup", lambda: [dead])
+    monkeypatch.setattr(system, "remove_startup", lambda i, b: removed.append(i.name))
+    monkeypatch.setattr(leftovers, "trash_path", lambda p: removed.append(os.path.basename(p)))
+    text = leftovers.json.dumps({"entries": [["Run", "Mort"], ["Run", "Alt"]],
+                                 "folders": [str(keep.parent), str(junk_dir.parent)]})
+    assert leftovers.apply_request(text) == 0
+    assert removed == ["Firma", "Mort"]
+    assert leftovers.apply_request("x") == 2
 
 
 def test_app_location(tmp_path):

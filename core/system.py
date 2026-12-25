@@ -20,6 +20,7 @@ HKCU, HKLM = winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE
 W64, W32 = winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
+BACKUPS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "copii_pornire")
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 
 
@@ -87,10 +88,13 @@ def set_startup(item, enabled):
     item.enabled = enabled
 
 
-def request_startup(item, enabled):
-    """Cere permisiunea Windows doar pentru această schimbare. False dacă e refuzată."""
+def request_startup(item, action):
+    """Cere permisiunea Windows doar pentru această schimbare. False dacă e refuzată.
+
+    action: True (activează), False (dezactivează) sau "remove" (scoate din listă)."""
+    action = {True: "on", False: "off"}.get(action, action)
     main = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
-    args = ["--startup", "on" if enabled else "off", item.approved_key.rsplit("\\", 1)[1], item.name]
+    args = ["--startup", action, item.approved_key.rsplit("\\", 1)[1], item.name]
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     exe = pythonw if os.path.exists(pythonw) else sys.executable
     if not getattr(sys, "frozen", False):
@@ -100,16 +104,24 @@ def request_startup(item, enabled):
 
 def apply_startup_request(args):
     """Partea rulată cu drepturi de administrator; acceptă doar intrări existente."""
-    if len(args) != 3 or args[0] not in ("on", "off"):
+    if len(args) != 3 or args[0] not in ("on", "off", "remove"):
         return 2
     for item in list_startup():
         if item.hive == HKLM and item.name == args[2] and item.approved_key == f"{APPROVED}\\{args[1]}":
             try:
-                set_startup(item, args[0] == "on")
+                if args[0] == "remove":
+                    remove_startup(item, BACKUPS)
+                else:
+                    set_startup(item, args[0] == "on")
                 return 0
             except OSError:
                 return 1
     return 1
+
+
+def startup_exists(item):
+    return any((i.name, i.approved_key, i.hive) == (item.name, item.approved_key, item.hive)
+               for i in list_startup())
 
 
 def startup_enabled(item):
@@ -125,6 +137,33 @@ def startup_target(item):
         from PyQt5.QtCore import QFileInfo
         return os.path.normpath(QFileInfo(item.command).symLinkTarget() or item.command)
     return item.command
+
+
+def startup_orphan(item):
+    """True doar când e sigur că programul pornit de intrare nu mai există pe disc."""
+    exe = os.path.normcase(startup_target(item))
+    drive, ext = os.path.splitdrive(exe)[0], os.path.splitext(exe)[1]
+    if not ext or not os.path.isabs(exe) or not re.fullmatch(r"[a-z]:", drive):
+        return False
+    if not os.path.isdir(drive + "\\"):  # disc deconectat: nu știm
+        return False
+    windir = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows")) + "\\"
+    if exe.startswith(windir):  # System32 e alt folder pentru programele pe 32 de biți
+        return False
+    try:
+        os.stat(exe)
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:  # fără drepturi de citire: nu știm
+        return False
+
+
+def startup_of(app):
+    """Intrările de pornire care aparțin sigur aplicației."""
+    apps = list_apps()
+    return [i for i in list_startup() if (a := find_app(i, apps))
+            and (a.name, a.version, a.uninstall) == (app.name, app.version, app.uninstall)]
 
 
 def _reg_backup(item, folder):

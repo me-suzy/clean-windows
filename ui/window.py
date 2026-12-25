@@ -4,16 +4,16 @@ import time
 
 import psutil
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
                              QPushButton, QStackedWidget, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                              QWidget)
 
-from core import files, junk, system
+from core import files, junk, leftovers, system
 from core.system import human
 from ui.style import QSS
 
-BACKUPS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "copii_pornire")
 
 ROLE = Qt.UserRole
 SORT = Qt.UserRole + 1
@@ -144,6 +144,39 @@ def ask(parent, title, text, action):
     return box.clickedButton() is yes
 
 
+def choose_leftovers(parent, items, folders):
+    """Arată liniile și resturile găsite. Întoarce folderele bifate sau None la renunțare."""
+    box = QDialog(parent)
+    box.setWindowTitle("Ștergere linii și resturi")
+    box.resize(720, 420)
+    layout = QVBoxLayout(box)
+    names = ", ".join(i.name for i in items)
+    layout.addWidget(label(f"Se scot din pornirea automată: {names}", wrap=True))
+    tree = make_tree(["Folder rămas pe disc", "Dimensiune"], [540, 110])
+    tree.setRootIsDecorated(False)
+    for folder, size in folders:
+        row = QTreeWidgetItem(tree, [folder, human(size)])
+        row.setCheckState(0, Qt.Checked)
+        row.setToolTip(0, folder)
+    if folders:
+        layout.addWidget(label("Folderele bifate se mută în Coș, cu tot cu setările programului:", wrap=True))
+        layout.addWidget(tree)
+    else:
+        layout.addWidget(label("Nu a rămas niciun folder al lor pe disc."))
+        box.resize(520, 150)
+    buttons = QHBoxLayout()
+    buttons.addStretch()
+    no = button("Renunță", box.reject)
+    buttons.addWidget(no)
+    buttons.addWidget(button("Șterge", box.accept, True))
+    layout.addLayout(buttons)
+    no.setDefault(True)
+    if box.exec_() != QDialog.Accepted:
+        return None
+    rows = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    return [r.text(0) for r in rows if r.checkState(0) == Qt.Checked]
+
+
 class DriveBar(QWidget):
     """Câte o bifă pentru fiecare disc. La pornire nu e bifat niciunul."""
     changed = pyqtSignal()
@@ -253,23 +286,47 @@ class UninstallPage(Page):
                    "Se deschide dezinstalatorul oficial al programului.", "Dezinstalează"):
             return
         folder = system.app_folder(app, climb=False)
+        # după dezinstalare legătura dintre program și intrare nu se mai poate afla
+        entries = system.startup_of(app)
         if not system.run_uninstaller(app):
             self.status.setText("Dezinstalatorul nu a putut fi pornit.")
             return
-        self.pending = (app, folder, time.monotonic() + 1800)
+        self.pending = (app, folder, entries, time.monotonic() + 1800)
         self.poll.start()
         self.status.setText(f"Se așteaptă dezinstalarea pentru {app.name}…")
 
     def check_uninstalled(self):
-        app, folder, deadline = self.pending
+        app, folder, entries, deadline = self.pending
         if not system.is_installed(app):
             self.poll.stop()
             # unele dezinstalatoare mai șterg fișiere câteva secunde după ce dispar din registru
-            QTimer.singleShot(3000, lambda: self.after_uninstall(app, folder))
+            QTimer.singleShot(3000, lambda: self.after_uninstall(app, folder, entries))
         elif time.monotonic() > deadline:
             self.poll.stop()
 
-    def after_uninstall(self, app, folder):
+    def drop_startup(self, item, done, tries=50):
+        """Scoate intrarea din pornirea automată, la nevoie cu permisiunea Windows; done(eroare)."""
+        if junk.is_admin() or not item.needs_admin:
+            try:
+                system.remove_startup(item, system.BACKUPS)
+                done(None)
+            except OSError as e:
+                done(e.strerror or "eroare")
+            return
+        if not system.request_startup(item, "remove"):
+            done("permisiunea a fost refuzată")
+            return
+
+        def check(left):
+            if not system.startup_exists(item):
+                done(None)
+            elif left:
+                QTimer.singleShot(200, lambda: check(left - 1))
+            else:
+                done("intrarea e tot acolo")
+        check(tries)
+
+    def after_uninstall(self, app, folder, entries):
         note = f"{app.name} a fost dezinstalat."
         if folder and os.path.isdir(folder) and system.leftover_folder(app) == folder:
             size = system.folder_size(folder)
@@ -278,8 +335,39 @@ class UninstallPage(Page):
                 files.trash_path(folder)
                 note += (" Folderul rămas nu a putut fi mutat complet; reîncearcă după repornire."
                          if os.path.isdir(folder) else " Folderul rămas e în Coș.")
+        left = [i for i in entries if system.startup_exists(i) and system.startup_orphan(i)]
+        if left:
+            self.delete_dead(left, note + " ")
+            return
         self.activated()
         self.status.setText(note)
+
+    def delete_dead(self, items, note=""):
+        """Scoate liniile programelor dispărute și mută în Coș folderele rămase de la ele."""
+        def work(progress, cancelled):
+            progress("Caut resturi pe disc…")
+            return [(f, system.folder_size(f, cancelled)) for f in leftovers.find_for(items)]
+
+        def found(folders):
+            chosen = choose_leftovers(self, items, folders)
+            if chosen is None:
+                self.activated()
+                self.status.setText(note + "Nu s-a șters nimic din listă.")
+                return
+            self.status.setText("Se șterge…")
+            self.run(lambda p, c: leftovers.purge(items, chosen), lambda left: finished(chosen, *left))
+
+        def finished(chosen, entries, folders, refused):
+            text = note + f"Linii scoase: {len(items) - len(entries)} din {len(items)}."
+            if chosen:
+                text += f" Foldere mutate în Coș: {len(chosen) - len(folders)} din {len(chosen)}."
+            if refused:
+                text += " Permisiunea a fost refuzată."
+            elif folders:
+                text += " Rămase: " + ", ".join(folders)
+            self.activated()
+            self.status.setText(text)
+        self.run(work, found)
 
 
 class HomePage(Page):
@@ -667,12 +755,14 @@ class StartupPage(UninstallPage):
         self.tree.itemSelectionChanged.connect(self.update_buttons)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.menu)
+        self.dead_btn = button("Șterge liniile moarte", lambda: self.delete_dead(self.dead))
+        self.dead = []
+        self.row(self.dead_btn, None, button("Reîncarcă", self.activated))
         self.box.addWidget(self.tree)
         self.uninstall_btn = button("Dezinstalează", self.uninstall, True)
         self.remove_btn = button("Scoate din listă", self.remove)
         self.folder_btn = button("Deschide folderul", self.open_folder)
-        self.row(self.uninstall_btn, self.remove_btn, self.folder_btn, None,
-                 button("Reîncarcă", self.activated))
+        self.row(self.uninstall_btn, self.remove_btn, self.folder_btn, None)
         self.box.addWidget(self.status)
         self.apps = []
         self.update_buttons()
@@ -687,15 +777,38 @@ class StartupPage(UninstallPage):
     def update_buttons(self):
         item = self.current()
         app = system.find_app(item, self.apps) if item else None
-        self.uninstall_btn.setEnabled(app is not None)
-        self.remove_btn.setEnabled(bool(item) and self.allowed(item))
-        self.remove_btn.setToolTip("Necesită Mod administrator" if item and not self.allowed(item) else "")
+        dead = bool(item) and system.startup_orphan(item)
+        term = self.search_term(item) if item and not app and not dead else None
+        self.uninstall_btn.setText("Șterge linia și resturile" if dead
+                                   else "Caută în Aplicații" if term else "Dezinstalează")
+        self.uninstall_btn.setEnabled(bool(app or dead or term))
+        self.remove_btn.setEnabled(bool(item))
+        self.remove_btn.setToolTip("Windows îți cere permisiunea" if item and not self.allowed(item) else "")
         self.folder_btn.setEnabled(bool(item) and os.path.exists(system.startup_target(item)))
         if item and app:
             self.status.setText(f"{item.name} aparține de: {app.name}")
+        elif dead:
+            self.status.setText(f"{item.name}: programul nu mai există pe disc. Poți șterge linia și resturile.")
+        elif term:
+            self.status.setText(f"{item.name} nu are dezinstalator propriu; ține probabil de un program {term}.")
         elif item:
             self.status.setText(f"{item.name}: nu i-am găsit dezinstalatorul. "
                                 "Caută programul în Aplicații sau scoate-l doar din listă.")
+
+    def search_term(self, item):
+        """Producătorul din cale, dacă are aplicații instalate (Adobe, Java)."""
+        parts = system.startup_target(item).split("\\")
+        for i, part in enumerate(parts[:-2]):
+            if part.lower() in ("common files", "program files", "program files (x86)"):
+                term = parts[i + 1]
+                if term.lower() != "common files" and any(
+                        term.lower() in f"{a.name} {a.publisher}".lower() for a in self.apps):
+                    return term
+        return None
+
+    def set_busy(self, busy):
+        for w in (self.tree, self.uninstall_btn, self.remove_btn, self.folder_btn, self.dead_btn):
+            w.setEnabled(not busy)
 
     def menu(self, pos):
         row = self.tree.itemAt(pos)
@@ -712,21 +825,28 @@ class StartupPage(UninstallPage):
         app = system.find_app(item, self.apps) if item else None
         if app:
             self.begin_uninstall(app)
+        elif item and system.startup_orphan(item):
+            self.delete_dead([item])
+        elif item and (term := self.search_term(item)):
+            window = self.window()
+            window.pages[5].filter.setText(term)
+            window.go(5)
 
     def remove(self):
         item = self.current()
         if not item or not ask(self, "Scoate din listă", f"Scoți {item.name} din pornirea automată?\n\n"
-                               "Programul rămâne pe disc. " +
+                               + ("Programul nu mai există pe disc. " if system.startup_orphan(item)
+                                  else "Programul rămâne pe disc. ") +
                                ("O copie a intrării se salvează în folderul copii_pornire."
                                 if item.kind else "Scurtătura se mută în Coș."), "Scoate"):
             return
-        try:
-            system.remove_startup(item, BACKUPS)
-            text = f"{item.name} a fost scos din pornirea automată."
-        except OSError as e:
-            text = f"{item.name} nu a putut fi scos: {e.strerror}"
-        self.activated()
-        self.status.setText(text)
+
+        def done(error):
+            self.activated()
+            self.status.setText(f"{item.name} nu a putut fi scos: {error}." if error
+                                else f"{item.name} a fost scos din pornirea automată.")
+        self.status.setText(f"{item.name}: se scoate…")
+        self.drop_startup(item, done)
 
     def open_folder(self):
         item = self.current()
@@ -743,9 +863,17 @@ class StartupPage(UninstallPage):
             row = QTreeWidgetItem(self.tree, [it.name, it.command, it.source])
             row.setData(0, ROLE, it)
             row.setToolTip(1, it.command)
+            if system.startup_orphan(it):
+                row.setText(1, "Programul nu mai există: " + it.command)
+                row.setForeground(1, QColor("#b3402a"))
             row.setCheckState(0, Qt.Checked if it.enabled else Qt.Unchecked)
             if it.needs_admin and not admin:
                 row.setToolTip(0, "La bifare, Windows îți cere permisiunea")
+        self.dead = [i for i in items if system.startup_orphan(i)]
+        self.dead_btn.setText(f"Șterge toate liniile moarte ({len(self.dead)})")
+        self.dead_btn.setVisible(bool(self.dead))
+        self.tree.setEnabled(True)
+        self.dead_btn.setEnabled(True)
         self.tree.blockSignals(False)
         self.update_buttons()
         text = f"{sum(i.enabled for i in items)} active din {len(items)}."
