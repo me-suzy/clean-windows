@@ -250,16 +250,28 @@ class DriveBar(QWidget):
         layout.setSpacing(18)
         layout.addWidget(label("Discuri:", "muted"))
         self.boxes = {}
-        for dev, _, total, free in system.drives():
-            box = QCheckBox(f"{dev} {human(total)}")
-            box.setToolTip(f"{human(free)} liberi")
-            box.clicked.connect(self._drive_clicked)
-            self.boxes[dev] = box
-            layout.addWidget(box)
+        for drive in system.drives():
+            self.add(*drive)
         self.all = QCheckBox("Toate")
         self.all.clicked.connect(self.select_all)
         layout.addWidget(self.all)
         layout.addStretch()
+
+    def add(self, dev, _, total, free):
+        box = QCheckBox(f"{dev} {human(total)}")
+        box.setToolTip(f"{human(free)} liberi")
+        box.clicked.connect(self._drive_clicked)
+        self.boxes[dev] = box
+        self.layout().insertWidget(len(self.boxes), box)  # după eticheta „Discuri:”
+
+    def select_only(self, dev):
+        """Bifează doar discul dat; îl adaugă dacă a fost conectat după pornire."""
+        for drive in system.drives():
+            if drive[0] == dev and dev not in self.boxes:
+                self.add(*drive)
+        for d, b in self.boxes.items():
+            b.setChecked(d == dev)
+        self._drive_clicked()
 
     def _drive_clicked(self):
         self.all.setChecked(all(b.isChecked() for b in self.boxes.values()))
@@ -524,9 +536,19 @@ class UninstallPage(Page):
         self.run(work, found)
 
 
+class DriveCard(QFrame):
+    opened = pyqtSignal()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.opened.emit()
+
+
 class HomePage(Page):
-    def __init__(self, go_clean):
-        super().__init__("Stare sistem", "Spațiul de pe discuri și încărcarea calculatorului.")
+    def __init__(self, go_clean, scan_drive):
+        super().__init__("Stare sistem", "Spațiul de pe discuri și încărcarea calculatorului. "
+                         "Dublu clic pe un disc îl scanează doar pe el.")
+        self.scan_drive = scan_drive
         self.grid = QGridLayout()
         self.grid.setSpacing(12)
         self.box.addLayout(self.grid)
@@ -539,10 +561,15 @@ class HomePage(Page):
         self.timer.start(2000)
         self.refresh()
 
-    def card(self, key, title, percent, detail):
+    def card(self, key, title, percent, detail, drive=False):
         if key not in self.cards:
-            frame = QFrame()
+            frame = DriveCard() if drive else QFrame()
             frame.setObjectName("card")
+            if drive:
+                frame.setProperty("drive", True)
+                frame.setCursor(Qt.PointingHandCursor)
+                frame.setToolTip(f"Dublu clic: scanează doar {key}")
+                frame.opened.connect(lambda: self.scan_drive(key))
             v = QVBoxLayout(frame)
             v.setContentsMargins(18, 16, 18, 16)
             bar = QProgressBar()
@@ -571,7 +598,7 @@ class HomePage(Page):
         self.card("ram", "Memorie", mem.percent, f"{human(mem.total - mem.available)} din {human(mem.total)}")
         for dev, used, total, free in system.drives():
             self.card(dev, f"Disc {dev}", used * 100 / total if total else 0,
-                      f"{human(free)} liberi din {human(total)}")
+                      f"{human(free)} liberi din {human(total)}", True)
 
 
 class JunkPage(Page):
@@ -591,6 +618,7 @@ class JunkPage(Page):
         self.tree.itemDoubleClicked.connect(self.open_folder)
         self.box.addWidget(self.tree)
         self.box.addWidget(self.status)
+        self.scanning, self.wanted = False, None
         self.results = {}
         self.choices = {}
         self.categories = self.all_categories = junk.build_categories()
@@ -673,6 +701,23 @@ class JunkPage(Page):
                 os.startfile(root.path)
                 return
 
+    def scan_only(self, dev):
+        """Scanează un singur disc. O scanare în curs se oprește; o curățare în curs, nu."""
+        if self.worker and not self.scanning:
+            return
+        waiting, self.wanted = self.wanted, dev
+        if not waiting:
+            self.start_wanted()
+
+    def start_wanted(self):
+        if self.worker:
+            self.stop()
+            QTimer.singleShot(100, self.start_wanted)
+            return
+        dev, self.wanted = self.wanted, None
+        self.drives.select_only(dev)
+        self.scan()
+
     def scan(self, message=None):
         drives = self.drives.selected()
         if not drives:
@@ -687,12 +732,15 @@ class JunkPage(Page):
                                           progress, cancelled)
 
         def done(found):
+            self.scanning = False
             self.all_categories, self.categories, results = found
             self.results = {r.category.key: r for r in results}
             self.fill()
             self.status.setText(message or f"Găsite {human(sum(r.size for r in results))} pe {', '.join(drives)}")
 
-        self.run(work, done)
+        if not self.worker:
+            self.scanning = True
+            self.run(work, done)
 
     def clean(self):
         chosen = self.chosen()
@@ -707,6 +755,7 @@ class JunkPage(Page):
             text = f"Eliberat {human(out.freed)} ({out.deleted} fișiere). Sărite: {out.skipped}."
             self.scan(" ".join([text] + out.notes))
 
+        self.scanning = False
         self.run(lambda p, c: junk.clean(chosen, p, c), done)
 
 
@@ -1249,7 +1298,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.buttons = QButtonGroup(self)
-        pages = [("Stare sistem", HomePage(lambda: self.start_scan())), ("Curățare", JunkPage()),
+        pages = [("Stare sistem", HomePage(lambda: self.start_scan(), self.scan_drive)), ("Curățare", JunkPage()),
                  ("Fișiere mari", LargePage()), ("Duplicate", DuplicatePage()),
                  ("Pornire automată", StartupPage()), ("Aplicații", AppsPage())]
         self.pages = [p for _, p in pages]
@@ -1285,6 +1334,10 @@ class MainWindow(QMainWindow):
         """Deschide Curățare; scanează direct doar dacă sunt deja bifate discuri."""
         self.go(1)
         self.pages[1].scan()
+
+    def scan_drive(self, dev):
+        self.go(1)
+        self.pages[1].scan_only(dev)
 
     def elevate(self):
         if system.restart_as_admin():

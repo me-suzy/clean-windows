@@ -24,6 +24,7 @@ O categorie nouă se adaugă în `build_categories()` din `core/junk.py`.
 ## Ce se șterge și cum
 
 - Se scanează doar discurile bifate; la pornire nu e bifat niciunul.
+- În **Stare sistem**, dublu clic pe un disc deschide **Curățare** și îl scanează doar pe el.
 - **Curățare** șterge definitiv, doar din folderele din `build_categories()`, după confirmare.
 - Categoriile din `C:\Windows` cer pornirea ca administrator.
 - Nu se ating intenționat `Windows\Installer`, `WinSxS`, `Prefetch`, `Windows.old` și atașamentele Outlook.

@@ -17,6 +17,7 @@ QMainWindow, #page { background: #f4f7f6; }
 #muted { color: #5b6b69; }
 #total { font-size: 26pt; font-weight: 600; color: #0b7a68; }
 #card { background: #ffffff; border: 1px solid #dde6e4; border-radius: 8px; }
+#card[drive="true"]:hover { border-color: #0b7a68; background: #f3faf8; }
 #card QLabel { background: transparent; }
 #cardTitle { font-weight: 600; font-size: 11pt; }
 QPushButton { background: #ffffff; border: 1px solid #c5d2cf; border-radius: 6px; padding: 8px 16px; }
