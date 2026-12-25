@@ -103,9 +103,19 @@ def test_real_categories_stay_in_known_folders():
     allowed = [os.path.normcase(os.environ[v]) for v in
                ("LOCALAPPDATA", "APPDATA", "SystemRoot", "ProgramData")]
     allowed += [allowed[0] + "low", home + "\\.cache", home + "\\.wdm"]
+    drive = os.environ["SystemDrive"].lower()
+    setup = {drive + "\\" + n for n in ("$windows.~bt", "$windows.~ws", "$getcurrent")}
+    windir = os.path.normcase(os.environ["SystemRoot"])
     for cat in junk.build_categories():
         for root in cat.roots:
             p = os.path.normcase(root.path)
+            if p in setup:
+                continue
+            if p == windir:  # direct din Windows: doar jurnale și MEMORY.DMP, fără subfoldere
+                assert not root.recursive and root.pattern in ("*.log", "memory.dmp")
+                continue
+            for bad in ("installer", "winsxs", "system32\\drivers", "prefetch"):
+                assert not p.startswith(windir + "\\" + bad), p
             assert any(p.startswith(a + "\\") or p == home + "\\.wdm" for a in allowed), p
             assert not p.startswith(home + "\\.claude"), p
 
@@ -177,6 +187,54 @@ def test_nested_chrome_profile_and_hf_token(fake_home):
     make(fake_home / ".cache/huggingface/token")
     make(fake_home / ".cache/huggingface/hub/m/blob")
     assert names("ai_models") == {"blob"}
+
+
+def test_webview_cache_and_running_program(fake_home):
+    web = fake_home / "Local/Office/Wef/EBWebView"
+    make(web / "Default/Preferences")
+    make(web / "Default/Cache/Cache_Data/f")
+    make(web / "Default/Cookies")
+    assert names("webview") == {"f"}
+    cat = next(c for c in junk.build_categories() if c.key == "webview")
+    cat.min_age_days = 0
+    res = junk.scan([cat])
+    make(web / "lockfile")  # programul pornește după scanare
+    assert junk.clean(res).skipped == 1
+    assert (web / "Default/Cache/Cache_Data/f").exists()
+    assert names("webview") == set()
+
+
+def test_logs_and_dumps_without_user_data(fake_home):
+    r = fake_home / "Roaming"
+    make(r / "App/logs/sub/a.log")
+    make(r / "App/logs/notes.txt")
+    make(r / "App/logs/db/CURRENT")
+    make(r / "App/logs/db/000003.log")  # date LevelDB, nu jurnal
+    make(r / "mIRC/logs/chat.log")
+    make(r / "App/Crash Reports/pending/x.dmp")
+    make(fake_home / "Local/CrashDumps/y.dmp")
+    assert names("app_logs") == {"a.log"}
+    assert names("user_dumps") == {"x.dmp", "y.dmp"}
+    cat = next(c for c in junk.build_categories() if c.key == "user_dumps")
+    cat.min_age_days = 0
+    assert junk.scan([cat])[0].count == 2  # fără dublări
+
+
+def test_update_kits_but_not_updater_programs(fake_home):
+    make(fake_home / "Roaming/Editor/Updates/Editor-Setup.exe")
+    make(fake_home / "Roaming/Editor/Updates/versioninfo.ini")
+    make(fake_home / "Local/Video/Video Update/Qt5Core.dll")
+    make(fake_home / "Roaming/Video/Download/effect.mp4")
+    assert names("updaters") == {"Editor-Setup.exe"}
+
+
+def test_outlook_attachments_are_kept(fake_home):
+    inet = fake_home / "Local/Microsoft/Windows/INetCache"
+    make(inet / "IE/AB12/page.htm")
+    make(inet / "Content.Outlook/X/contract.docx")
+    make(fake_home / "Local/Packages/App_x/TempState/t")
+    make(fake_home / "Local/Packages/App_x/LocalState/keep")
+    assert names("inet") == {"page.htm", "t"}
 
 
 def test_duplicates(tmp_path):

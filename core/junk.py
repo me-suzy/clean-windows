@@ -27,6 +27,7 @@ class Root:
     path: str
     pattern: str = "*"
     recursive: bool = True
+    lock: str = ""  # cât timp există acest fișier, programul e deschis și folderul se sare
 
 
 @dataclass
@@ -121,11 +122,55 @@ def _electron_apps(roaming, known):
             and ((d / "GPUCache").is_dir() or (d / "Code Cache").is_dir())]
 
 
+CHAT_APPS = {"mirc", "hexchat", "x-chat 2", ".purple", "trillian", "miranda", "miranda ng"}
+# foldere în care nu are rost să se caute jurnale: programe, date de browser, cache cu mii de foldere
+SKIP_DIRS = CHAT_APPS | {"programs", "packages", "temp", "node_modules", "site-packages", "user data",
+                         "ebwebview", "cache", "_cacache", "claude", "cursor"}
+LOG_DIR = re.compile(r"logs?", re.I)
+DUMP_DIR = re.compile(r"dumps?|crash(es|dumps?| ?reports?)?", re.I)
+
+
+def _walk_dirs(base, depth):
+    """Subfolderele până la o adâncime, fără programe instalate și fără date de browser."""
+    for d in _subdirs(base):
+        yield d
+        if depth > 1 and d.name.lower() not in SKIP_DIRS:
+            yield from _walk_dirs(d, depth - 1)
+
+
+def _webview_roots(local, dirs):
+    """Cache-ul paginilor web încorporate în programe (WebView2) și al lui Copilot."""
+    bases = [d for d in dirs if d.name == "EBWebView"]
+    bases += [p / sub / "EBWebView" for p in _subdirs(os.path.join(local, "Packages"))
+              for sub in ("LocalState", "LocalCache")]
+    bases.append(Path(local, "Microsoft", "Copilot", "User Data"))
+    return [replace(r, lock=str(b / "lockfile")) for b in bases for r in _chromium_roots(b)]
+
+
+def _log_roots(folder, patterns):
+    """Fișierele din folder și subfoldere, fără bazele LevelDB, ale căror date se numesc tot .log."""
+    return [Root(str(d), pat, False) for d in [folder, *_walk_dirs(folder, 4)]
+            if not (d / "CURRENT").exists() for pat in patterns]
+
+
+def _without_covered(roots, cats):
+    """Scoate folderele aflate deja în altă categorie, ca să nu fie numărate de două ori."""
+    taken = {os.path.normcase(r.path) for c in cats for r in c.roots}
+    seen, out = set(), []
+    for r in roots:
+        path = os.path.normcase(r.path)
+        key = (path, r.pattern)
+        if key not in seen and path not in taken and not any(str(p) in taken for p in Path(path).parents):
+            seen.add(key)
+            out.append(r)
+    return out
+
+
 def _all_but_newest(folders):
     return sorted(folders, key=lambda p: p.stat().st_mtime)[:-1]
 
 
-def _app_categories(local, roaming, home):
+def _app_categories(local, roaming, home, dirs):
     def existing(*paths):
         return [Root(str(p)) for p in paths if os.path.isdir(p)]
 
@@ -164,7 +209,13 @@ def _app_categories(local, roaming, home):
                  existing(j(home, ".cache", "huggingface", "hub"), j(home, ".cache", "whisper")),
                  min_age_days=0, selected=False),
         Category("updaters", "Alte programe", "Kituri de actualizare rămase",
-                 "Instalatoare păstrate după actualizare", existing(*updaters), min_age_days=7),
+                 "Instalatoare păstrate după actualizare",
+                 existing(*updaters)
+                 + [Root(str(d), pat, False) for d in dirs if d.name.lower() == "updates"
+                    for pat in ("*setup*.exe", "*.msi")], min_age_days=7),
+        Category("webview", "Alte programe", "Pagini web din programe",
+                 "Cache WebView2 (Office, TeamViewer, Copilot); programele deschise se sar",
+                 _webview_roots(local, dirs), min_age_days=1),
         Category("onedrive", "Alte programe", "Jurnale OneDrive", "Mai vechi de 7 zile",
                  [Root(onedrive, pat) for pat in ("*.loggz", "*.etlgz", "*.odlgz", "*.odl")]
                  if os.path.isdir(onedrive) else [], min_age_days=7),
@@ -181,16 +232,47 @@ def build_categories():
     windir = os.environ.get("SystemRoot", r"C:\Windows")
     pdata = os.environ.get("ProgramData", r"C:\ProgramData")
     j = os.path.join
+    sysdrive = os.path.splitdrive(windir)[0] + "\\"
+    system_profiles = [j(windir, "ServiceProfiles", "LocalService"),
+                       j(windir, "ServiceProfiles", "NetworkService"),
+                       j(windir, "System32", "config", "systemprofile")]
+    inet = j("Microsoft", "Windows", "INetCache")
+    packages = _subdirs(j(local, "Packages"))
 
     cats = [
         Category("user_temp", "Sistem", "Fișiere temporare",
                  "Resturi lăsate de programe, mai vechi de o zi",
-                 [Root(j(local, "Temp"))]),
+                 [Root(j(local, "Temp")), Root(j(local + "Low", "Temp"))]),
+        # Content.Outlook lipsește intenționat: acolo stau atașamentele deschise și modificate
+        Category("inet", "Sistem", "Temporare aplicații Windows",
+                 "Cache de internet și fișierele temporare ale aplicațiilor din Store",
+                 [Root(j(local, inet, "IE")), Root(j(local, inet, "Low", "IE"))]
+                 + [Root(str(p / sub)) for p in packages
+                    for sub in ("TempState", "AC\\Temp", "AC\\INetCache") if (p / sub).is_dir()],
+                 min_age_days=7),
         Category("win_temp", "Sistem", "Temporare Windows",
-                 "Folderul Temp al sistemului", [Root(j(windir, "Temp"))], needs_admin=True),
+                 "Folderele Temp ale sistemului și ale serviciilor",
+                 [Root(j(windir, "Temp")), Root(j(windir, "SystemTemp"))]
+                 + [Root(j(p, "AppData", "Local", sub)) for p in system_profiles
+                    for sub in ("Temp", inet)], needs_admin=True),
         Category("win_update", "Sistem", "Cache Windows Update",
                  "Pachete descărcate, mai vechi de 7 zile",
-                 [Root(j(windir, "SoftwareDistribution", "Download"))],
+                 [Root(j(windir, "SoftwareDistribution", "Download")),
+                  Root(j(windir, "SoftwareDistribution", "DeliveryOptimization")),
+                  Root(j(system_profiles[1], "AppData", "Local", "Microsoft", "Windows",
+                         "DeliveryOptimization", "Cache"))],
+                 min_age_days=7, needs_admin=True),
+        Category("win_setup", "Sistem", "Resturi de instalare Windows",
+                 "Mai vechi de 30 de zile; după ștergere nu mai poți reveni la versiunea anterioară",
+                 [Root(sysdrive + n) for n in ("$Windows.~BT", "$Windows.~WS", "$GetCurrent")],
+                 min_age_days=30, needs_admin=True, selected=False),
+        Category("win_logs", "Sistem", "Jurnale Windows",
+                 "Jurnale de instalare și actualizare, mai vechi de 7 zile",
+                 [Root(j(windir, "Logs", n)) for n in
+                  ("CBS", "DISM", "DPX", "MoSetup", "NetSetup", "SIH", "WindowsUpdate", "waasmedic")]
+                 + [Root(windir, "*.log", False), Root(j(windir, "debug"), "*.log"),
+                    Root(j(windir, "Panther"), "*.log"), Root(j(windir, "Panther"), "*.etl"),
+                    Root(j(pdata, "USOShared", "Logs"), "*.etl")],
                  min_age_days=7, needs_admin=True),
         Category("user_dumps", "Sistem", "Rapoarte de erori",
                  "Fișiere create când se blochează un program",
@@ -199,7 +281,8 @@ def build_categories():
                   Root(j(local, "Microsoft", "Windows", "WER", "ReportQueue"))]),
         Category("sys_dumps", "Sistem", "Rapoarte erori sistem",
                  "Utile doar dacă investighezi un ecran albastru",
-                 [Root(j(windir, "Minidump")),
+                 [Root(j(windir, "Minidump")), Root(windir, "memory.dmp", False),
+                  Root(j(windir, "LiveKernelReports")),
                   Root(j(pdata, "Microsoft", "Windows", "WER", "ReportArchive")),
                   Root(j(pdata, "Microsoft", "Windows", "WER", "ReportQueue"))],
                  needs_admin=True, selected=False),
@@ -233,7 +316,15 @@ def build_categories():
                                  roots, min_age_days=0, processes=(proc,)))
 
     home = os.path.expanduser("~")
-    cats += _app_categories(local, roaming, home)
+    dirs = [d for base in (local, roaming, local + "Low") for d in _walk_dirs(base, 6)]
+    cats += _app_categories(local, roaming, home, dirs)
+    dumps = [r for d in dirs if DUMP_DIR.fullmatch(d.name) for r in _log_roots(d, ("*.dmp", "*.mdmp"))]
+    next(c for c in cats if c.key == "user_dumps").roots += _without_covered(dumps, cats)
+    logs = [r for d in dirs if LOG_DIR.fullmatch(d.name) for r in _log_roots(d, ("*.log", "*.log.*"))]
+    if logs := _without_covered(logs, cats):
+        cats.append(Category("app_logs", "Alte programe", "Jurnale ale programelor",
+                             "Fișiere .log din folderele de jurnale, mai vechi de 7 zile",
+                             logs, min_age_days=7, selected=False))
 
     dev = [("pip", "Cache pip", j(local, "pip", "cache")),
            ("npm", "Cache npm", j(local, "npm-cache", "_cacache")),
@@ -295,8 +386,12 @@ def _is_link(path):
         return True
 
 
+def _locked(root):
+    return bool(root.lock) and os.path.lexists(root.lock)
+
+
 def iter_root(root, min_age_days, cancelled=lambda: False):
-    if not os.path.isdir(root.path) or _is_link(root.path):
+    if not os.path.isdir(root.path) or _is_link(root.path) or _locked(root):
         return
     limit = time.time() - min_age_days * DAY
     stack = [root.path]
@@ -415,5 +510,8 @@ def clean(results, progress=lambda text: None, cancelled=lambda: False):
                 else:
                     out.notes.append(f"Coșul de pe {drive} nu a putut fi golit.")
             continue
-        delete_files(res.files, cat.min_age_days, out, cancelled)
+        busy = {r.path for r in cat.roots if _locked(r)}  # pornit între scanare și curățare
+        files = [f for f in res.files if f.root not in busy]
+        out.skipped += len(res.files) - len(files)
+        delete_files(files, cat.min_age_days, out, cancelled)
     return out

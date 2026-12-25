@@ -24,6 +24,8 @@ O categorie nouă se adaugă în `build_categories()` din `core/junk.py`.
 
 - Se scanează doar discurile bifate; la pornire nu e bifat niciunul.
 - **Curățare** șterge definitiv, doar din folderele din `build_categories()`, după confirmare.
+- Categoriile din `C:\Windows` cer pornirea ca administrator.
+- Nu se ating intenționat `Windows\Installer`, `WinSxS`, `Prefetch`, `Windows.old` și atașamentele Outlook.
 - **Fișiere mari** și **Duplicate** mută în Coșul de reciclare.
 - **Pornire automată** dezactivează intrarea ca Task Manager, fără să o șteargă.
 - **Scoate din listă** salvează intrarea ca fișier `.reg` în `copii_pornire`; dublu clic pe el o pune la loc.

@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from core import junk
 from core.system import human
 
+sys.stdout.reconfigure(encoding="utf-8")
 drives = [a.rstrip("\\").upper() for a in sys.argv[1:]]
 if not drives:
     raise SystemExit("Scrie discurile, de exemplu: python raport_scanare.py C: D:")

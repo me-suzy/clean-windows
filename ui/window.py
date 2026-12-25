@@ -351,7 +351,7 @@ class JunkPage(Page):
         self.box.addWidget(self.status)
         self.results = {}
         self.choices = {}
-        self.categories = junk.build_categories()
+        self.categories = self.all_categories = junk.build_categories()
         self.fill()
         self.set_busy(False)
         self.status.setText("Alege cel puțin un disc.")
@@ -359,7 +359,7 @@ class JunkPage(Page):
     def drives_changed(self):
         """Rezultatele vechi nu mai corespund selecției, deci se golesc."""
         self.results = {}
-        self.categories = junk.build_categories()
+        self.categories = self.all_categories
         self.fill()
         self.total.setText("Nescanat")
         self.set_busy(False)
@@ -436,15 +436,21 @@ class JunkPage(Page):
         if not drives:
             self.status.setText("Alege cel puțin un disc.")
             return
-        self.categories = junk.for_drives(junk.build_categories(), drives)
-        cats = [c for c in self.categories if self.admin or not c.needs_admin]
 
-        def done(results):
+        def work(progress, cancelled):
+            progress("Caut foldere")
+            every = junk.build_categories()
+            cats = junk.for_drives(every, drives)
+            return every, cats, junk.scan([c for c in cats if self.admin or not c.needs_admin],
+                                          progress, cancelled)
+
+        def done(found):
+            self.all_categories, self.categories, results = found
             self.results = {r.category.key: r for r in results}
             self.fill()
             self.status.setText(message or f"Găsite {human(sum(r.size for r in results))} pe {', '.join(drives)}")
 
-        self.run(lambda p, c: junk.scan(cats, p, c), done)
+        self.run(work, done)
 
     def clean(self):
         chosen = self.chosen()

@@ -35,4 +35,5 @@ Verificările lasă fișiere mici de probă în Coșul de reciclare. Capturile a
 
 Modificările făcute în cod, în ordine. Sunt deja aplicate, iar la o nouă rulare nu mai schimbă nimic:
 `ajustari_aplicate.py`, `adauga_categorii.py`, `adauga_discuri.py`, `adauga_marimi.py`,
-`adauga_dezinstalare.py`, `corectii_aplicate.py`, `repara_bife.py`, `adauga_locatie.py`.
+`adauga_dezinstalare.py`, `corectii_aplicate.py`, `repara_bife.py`, `adauga_locatie.py`,
+`adauga_windows_appdata.py`, `lista_in_fundal.py`.
