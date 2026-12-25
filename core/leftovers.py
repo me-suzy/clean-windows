@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from ctypes import wintypes
+from dataclasses import asdict
 from pathlib import Path
 
 import psutil
@@ -22,10 +23,11 @@ from core.junk import _subdirs, is_admin
 PROTECTED = {"microsoft", "windows", "windowsapps", "google", "adobe", "intel", "nvidia", "nvidiacorporation",
              "amd", "apple", "mozilla", "oracle", "java", "temp", "programs", "packages", "packagecache",
              "commonfiles", "programfiles", "programfilesx86", "programdata", "startmenu", "desktop",
-             "documents", "downloads", "users", "public", "claude"}
+             "documents", "downloads", "users", "public", "claude",
+             "installshieldinstallationinformation", "steam", "steamapps"}
 GENERIC = {"client", "server", "service", "update", "updater", "helper", "launcher", "program", "application",
            "install", "setup", "tools", "common", "system", "cache", "local", "roaming", "agent", "daemon",
-           "start", "startup", "tray", "resources", "release", "python", "pythonw", "wscript", "cscript"}
+           "start", "startup", "tray", "uninstall", "uninstaller", "uninst", "unins000", "installer", "resources", "release", "python", "pythonw", "wscript", "cscript"}
 
 
 def _norm(name):
@@ -74,9 +76,11 @@ def _in_use(apps):
     return {os.path.normcase(p) for p in paths}
 
 
-def find(exes):
-    """Folderele rămase de la programele date (căi de executabile dispărute)."""
-    apps = system.list_apps()
+def find(exes, gone=None, extra=()):
+    """Folderele rămase de la programele date (căi de executabile dispărute).
+
+    gone: aplicația dezinstalată, dacă mai apare în listă; extra: alte nume ale ei."""
+    apps = [a for a in system.list_apps() if not (gone and a.same(gone))]
     used = _in_use(apps)
     labels = [_norm(a.name) + "|" + _norm(a.publisher) for a in apps]
     out = {}
@@ -91,6 +95,7 @@ def find(exes):
 
     for exe in exes:
         vendor, products = names_of(exe)
+        products = products | set(extra)
         products = {p for p in products if not any(p in text for text in labels)}
         vendor_free = vendor and not any(vendor in text for text in labels) and not any(
             vendor in map(_norm, Path(u).parts) for u in used)
@@ -108,6 +113,59 @@ def find(exes):
                             add(sub)
     # un folder aflat deja în altul din listă nu se repetă
     return sorted(p for k, p in out.items() if not any(k.startswith(o + "\\") for o in out))
+
+
+def _product_name(name):
+    """Numele afișat, fără versiune: „HitPaw FotorPea 4.2.1” → hitpawfotorpea."""
+    name = re.sub(r"\(.*?\)|\bversion\b|\bv?\d+(\.\d+)+\b|\b(x64|x86|64-bit|32-bit)\b", " ", name, flags=re.I)
+    name = _norm(name)
+    ok = len(name) >= 5 and re.search(r"[a-z]{3}", name) and name not in PROTECTED | GENERIC
+    return {name} if ok else set()
+
+
+def of_app(app, entries=()):
+    """[(folder, bifat)] rămase de la o aplicație dezinstalată sau rămasă fără dezinstalator."""
+    if "app-id" in app.uninstall:  # aplicație web: totul e al browserului
+        return []
+    exes = [re.sub(r",-?\d+$", "", app.icon.strip()).strip('"')]
+    if app.location.strip():
+        exes.append(os.path.join(app.location.strip().strip('"'), "x.exe"))
+    else:
+        exes.append(system.split_command(app.uninstall)[0])
+    exes = [os.path.normpath(e) for e in exes if os.path.isabs(e)] + [system.startup_target(i) for i in entries]
+    names = _product_name(app.name)
+    products = set(names).union(*(names_of(e)[1] for e in exes))
+    out = {}
+    main = system.leftover_folder(app)
+    if main and _norm(os.path.basename(main)) not in PROTECTED:
+        shown = os.path.normpath(os.path.expandvars(app.location.strip().strip('"')))
+        same = os.path.isabs(shown) and os.path.normcase(os.path.realpath(shown)) == main
+        main = shown if same else os.path.realpath(main)  # calea scrisă de program, cu literele ei
+        base = _norm(os.path.basename(main))
+        own = names_of(os.path.join(main, "x.exe")) != (None, set()) or (
+            len(base) >= 4 and (base in _norm(app.name) or _norm(app.name) in base))
+        whole = system.is_installed(app) and any(f.lower().endswith(".exe") for f in os.listdir(main))
+        out[os.path.normcase(main)] = (main, own and not whole)  # programul pare întreg: alegi tu
+    for folder in find(exes or [""], app, names):
+        # un folder de producător cu alte produse în el rămâne nebifat
+        ours = _norm(os.path.basename(folder)) in products or all(
+            _norm(d.name) in products for d in _subdirs(folder))
+        out.setdefault(os.path.normcase(folder), (folder, ours))
+    ticked = [k for k, (_, on) in out.items() if on]
+    return [v for k, v in sorted(out.items()) if not any(k.startswith(t + "\\") for t in ticked)]
+
+
+def _trash(folder):
+    """Mută folderul în Coș și scoate folderul producătorului, dacă a rămas gol."""
+    trash_path(folder)
+    parent = os.path.dirname(folder)
+    top = os.path.normcase(os.path.dirname(parent))
+    if (not os.path.isdir(folder) and _norm(os.path.basename(parent)) not in PROTECTED
+            and (top in map(os.path.normcase, _bases()) or re.fullmatch(r"[a-z]:\\program files( \(x86\))?", top))):
+        try:
+            os.rmdir(parent)  # reușește doar dacă e gol
+        except OSError:
+            pass
 
 
 def find_for(items):
@@ -151,12 +209,22 @@ def apply_request(text):
         request = json.loads(text)
         entries = {(sub, name) for sub, name in request["entries"]}
         folders = {os.path.normcase(f) for f in request["folders"]}
+        app = system.App(**request["app"]) if request.get("app") else None
     except (ValueError, KeyError, TypeError):
         return 2
     dead = [i for i in system.list_startup() if system.startup_orphan(i)]
-    for folder in find_for(dead):
+    found = find_for(dead)
+    installed = next((a for a in system.list_apps() if app and a.same(app)), None)
+    if app and (not installed or system.uninstaller_gone(installed)):
+        found += [f for f, _ in of_app(installed or app, dead)]
+    for folder in dict.fromkeys(found):
         if os.path.normcase(folder) in folders:
-            trash_path(folder)
+            _trash(folder)
+    if installed and installed.hive == system.HKLM:
+        try:
+            system.remove_app(installed, system.BACKUPS)  # refuză dacă dezinstalatorul există
+        except OSError:
+            pass
     for item in dead:
         if item.needs_admin and (item.approved_key.rsplit("\\", 1)[1], item.name) in entries:
             try:
@@ -171,19 +239,27 @@ def _system_place(folder):
     return any(p and os.path.normcase(folder).startswith(os.path.normcase(p) + "\\") for p in places)
 
 
-def purge(items, folders):
-    """Mută folderele în Coș și scoate intrările. Întoarce (intrări rămase, foldere rămase, refuzat)."""
+def purge(items, folders, app=None):
+    """Mută folderele în Coș și scoate intrările, plus linia lui app dacă nu mai are dezinstalator.
+    Întoarce (intrări rămase, foldere rămase, refuzat)."""
     admin = is_admin()
     for f in folders:
         if admin or not _system_place(f):
-            trash_path(f)
+            _trash(f)
     left = [f for f in folders if os.path.isdir(f)]
     machine = [i for i in items if i.needs_admin and not admin]
     refused = False
-    if left or machine:
+    line = next((a for a in system.list_apps() if app and a.same(app)), None)
+    if line and (admin or line.hive == system.HKCU):
+        try:
+            system.remove_app(line, system.BACKUPS)
+        except OSError:
+            pass
+        line = None
+    if left or machine or line:
         # întâi partea de administrator, care recunoaște resturile după intrările încă existente
         refused = not run_elevated({"entries": [[i.approved_key.rsplit("\\", 1)[1], i.name] for i in machine],
-                                    "folders": left})
+                                    "folders": left, "app": asdict(app) if app else None})
     for i in items:
         if i not in machine:
             try:

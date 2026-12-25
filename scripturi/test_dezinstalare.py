@@ -29,7 +29,7 @@ try:
     page = win.pages[4]
     asked = []
     shown = []
-    w.choose_leftovers = lambda parent, items, folders: shown.extend(folders) or [f for f, _ in folders if f in (firm, data)]
+    w.choose_leftovers = lambda parent, items, folders, app=None: shown.extend(folders) or [f for f, _, on in folders if on and f in (firm, data)]
     w.ask = lambda parent, title, text, action: asked.append(title) or True
 
     def select(name):
@@ -45,14 +45,14 @@ try:
     assert select("CleanFals") and page.uninstall_btn.isEnabled()
     page.uninstall_btn.click()
     t = time.time()
-    while len(asked) < 2 and time.time() - t < 25:
+    assert page.dialog.isVisible()
+    while page.dialog.state != "done" and time.time() - t < 30:
         app.processEvents(); time.sleep(.02)
-    while "Linii scoase" not in page.status.text() and time.time() - t < 30:
-        app.processEvents(); time.sleep(.02)
-    print(asked, page.status.text())
-    assert asked == ["Dezinstalare", "Resturi"] and not os.path.exists(folder) and not select("CleanFals")
-    print([f for f, _ in shown])
-    assert {f for f, _ in shown} == {firm, data} and not os.path.exists(data) and not os.path.exists(firm)
+    print(asked, page.dialog.text.text()); assert "✗" not in page.dialog.text.text()
+    page.dialog.reject()
+    assert asked == ["Dezinstalare"] and not os.path.exists(folder) and not select("CleanFals")
+    print([f for f, _, _ in shown])
+    assert {f for f, _, _ in shown} == {firm, data} and not os.path.exists(data) and not os.path.exists(firm)
     assert len(os.listdir(system.BACKUPS)) == 1
     print("OK"); win.close()
 finally:

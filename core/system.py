@@ -163,7 +163,7 @@ def startup_of(app):
     """Intrările de pornire care aparțin sigur aplicației."""
     apps = list_apps()
     return [i for i in list_startup() if (a := find_app(i, apps))
-            and (a.name, a.version, a.uninstall) == (app.name, app.version, app.uninstall)]
+            and a.same(app)]
 
 
 def _reg_backup(item, folder):
@@ -209,6 +209,12 @@ class App:
     uninstall: str
     location: str = ""
     icon: str = ""
+    hive: int = 0
+    view: int = 0
+    key: str = ""  # numele cheii din registru
+
+    def same(self, other):
+        return (self.name, self.version, self.uninstall) == (other.name, other.version, other.uninstall)
 
 
 def list_apps():
@@ -221,7 +227,8 @@ def list_apps():
         with root:
             for i in range(winreg.QueryInfoKey(root)[0]):
                 try:
-                    with winreg.OpenKey(root, winreg.EnumKey(root, i)) as k:
+                    key = winreg.EnumKey(root, i)
+                    with winreg.OpenKey(root, key) as k:
                         v = {n.lower(): d for n, d, _ in
                              (winreg.EnumValue(k, x) for x in range(winreg.QueryInfoKey(k)[1]))}
                 except OSError:
@@ -235,7 +242,8 @@ def list_apps():
                 app = App(str(name).strip(), str(v.get("displayversion") or ""),
                           str(v.get("publisher") or ""),
                           size * 1024 if isinstance(size, int) else 0, date, str(cmd),
-                          str(v.get("installlocation") or ""), str(v.get("displayicon") or ""))
+                          str(v.get("installlocation") or ""), str(v.get("displayicon") or ""),
+                          hive, view, key)
                 apps.setdefault((app.name, app.version), app)
     return sorted(apps.values(), key=lambda a: a.name.lower())
 
@@ -319,8 +327,37 @@ def find_app(item, apps):
 
 
 def is_installed(app):
-    return any((a.name, a.version, a.uninstall) == (app.name, app.version, app.uninstall)
-               for a in list_apps())
+    return any(a.same(app) for a in list_apps())
+
+
+def uninstaller_gone(app):
+    """Dezinstalatorul lipsește sigur de pe disc; un disc neconectat sau un acces refuzat nu contează."""
+    exe = split_command(app.uninstall)[0]
+    drive = os.path.splitdrive(exe)[0]
+    if not re.match(r"[A-Za-z]:$", drive) or not exe.lower().endswith((".exe", ".cmd", ".bat")):
+        return False
+    if not os.path.isdir(drive + "\\"):
+        return False
+    try:
+        os.stat(exe)
+    except OSError as e:
+        return e.winerror in (2, 3)  # fișier sau cale inexistentă
+    return False
+
+
+def remove_app(app, backup_folder):
+    """Scoate din Windows linia unui program al cărui dezinstalator nu mai există, cu o copie .reg."""
+    if not app.key or "\\" in app.key or not uninstaller_gone(app):
+        raise PermissionError(13, "linia nu poate fi scoasă")
+    os.makedirs(backup_folder, exist_ok=True)
+    safe = re.sub(r"[^\w.-]+", "_", app.name)[:60]
+    backup = os.path.join(backup_folder, f"{time.strftime('%Y%m%d-%H%M%S')}-aplicatie-{safe}.reg")
+    key = ("HKCU" if app.hive == HKCU else "HKLM") + "\\" + UNINSTALL + "\\" + app.key
+    view = "/reg:32" if app.view == W32 else "/reg:64"
+    reg = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "reg.exe")
+    for args in (["export", key, backup, "/y", view], ["delete", key, "/f", view]):
+        if subprocess.run([reg, *args], capture_output=True, creationflags=0x08000000).returncode:
+            raise PermissionError(13, "acces refuzat")
 
 
 def leftover_folder(app):
@@ -329,6 +366,8 @@ def leftover_folder(app):
     if not folder:
         return None
     for other in list_apps():
+        if other.same(app):
+            continue
         for f in (app_folder(other), app_folder(other, climb=False)):
             if f and (f + "\\").startswith(folder + "\\"):
                 return None
@@ -374,10 +413,6 @@ def _shell_execute(verb, exe, args):
     fn = ctypes.windll.shell32.ShellExecuteW
     fn.restype = ctypes.c_ssize_t
     return fn(None, verb, exe, args, None, 1) > 32
-
-
-def run_uninstaller(app):
-    return _shell_execute("open", *split_command(app.uninstall))
 
 
 def restart_as_admin():

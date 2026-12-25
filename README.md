@@ -29,6 +29,8 @@ O categorie nouă se adaugă în `build_categories()` din `core/junk.py`.
 - Nu se ating intenționat `Windows\Installer`, `WinSxS`, `Prefetch`, `Windows.old` și atașamentele Outlook.
 - **Fișiere mari** și **Duplicate** mută în Coșul de reciclare.
 - **Pornire automată** dezactivează intrarea ca Task Manager, fără să o șteargă.
-- După o dezinstalare, intrarea de pornire a programului e scoasă și ea, dacă fișierul ei nu mai există.
+- Dezinstalarea arată o fereastră de progres, verifică dacă programul chiar a dispărut și caută ce a lăsat în Program Files, ProgramData, AppData și pornirea automată.
+- Un program al cărui dezinstalator nu mai există apare cu roșu; Clean îi scoate linia și resturile, cu o copie `.reg` în `copii_pornire`.
 - **Șterge linia și resturile** scoate intrările programelor dispărute și mută în Coș folderele lor, după confirmare.
+- În **Pornire automată**, Ctrl+clic și Shift+clic selectează mai multe linii pentru ștergere; dezinstalarea merge pe rând.
 - **Scoate din listă** salvează intrarea ca fișier `.reg` în `copii_pornire`; dublu clic pe el o pune la loc.

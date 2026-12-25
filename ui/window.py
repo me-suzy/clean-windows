@@ -5,12 +5,12 @@ import time
 import psutil
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                              QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
                              QPushButton, QStackedWidget, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                              QWidget)
 
-from core import files, junk, leftovers, system
+from core import files, junk, leftovers, system, uninstall
 from core.system import human
 from ui.style import QSS
 
@@ -144,22 +144,84 @@ def ask(parent, title, text, action):
     return box.clickedButton() is yes
 
 
-def choose_leftovers(parent, items, folders):
+class UninstallDialog(QDialog):
+    """Arată unde a ajuns dezinstalarea, de la pornire până la verificarea finală."""
+
+    def __init__(self, parent, name, on_stop, on_retry):
+        super().__init__(parent)
+        self.setWindowTitle("Dezinstalare")
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        self.setWindowModality(Qt.WindowModal)
+        self.setMinimumWidth(560)
+        self.on_stop, self.state, self.began = on_stop, "", time.monotonic()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(14)
+        layout.addWidget(label(name, "cardTitle", True))
+        self.text = label("", wrap=True)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.bar.setTextVisible(False)
+        self.time = label("", "muted")
+        for w in (self.text, self.bar, self.time):
+            layout.addWidget(w)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.retry = button("Încearcă din nou", on_retry)
+        self.close_btn = button("Închide", self.reject)
+        buttons.addWidget(self.retry)
+        buttons.addWidget(self.close_btn)
+        layout.addLayout(buttons)
+
+    def show_state(self, state, text):
+        """state: wait (se poate renunța), work (nu se întrerupe), failed sau done."""
+        self.state = state
+        self.text.setText(text)
+        moving = state in ("wait", "work")
+        self.bar.setVisible(moving)
+        self.time.setVisible(moving)
+        self.retry.setVisible(state == "failed")
+        self.close_btn.setEnabled(state != "work")
+        self.close_btn.setText("Nu mai aștepta" if state == "wait" else "Închide")
+        self.text.setMinimumHeight(self.text.heightForWidth(max(500, self.text.width())))
+        self.adjustSize()
+        self.tick()
+
+    def tick(self):
+        s = int(time.monotonic() - self.began)
+        self.time.setText(f"Au trecut {s // 60}:{s % 60:02d}")
+
+    def reject(self):
+        if self.state != "work":
+            super().reject()
+            self.on_stop()
+
+
+def choose_leftovers(parent, items, folders, app=None):
     """Arată liniile și resturile găsite. Întoarce folderele bifate sau None la renunțare."""
     box = QDialog(parent)
     box.setWindowTitle("Ștergere linii și resturi")
     box.resize(720, 420)
     layout = QVBoxLayout(box)
     names = ", ".join(i.name for i in items)
-    layout.addWidget(label(f"Se scot din pornirea automată: {names}", wrap=True))
+    if app and system.is_installed(app):
+        layout.addWidget(label(f"Dezinstalatorul pentru {app.name} nu mai există pe disc, deci nu are ce porni. "
+                               "Clean îi scoate linia din Aplicații și păstrează o copie în copii_pornire.", wrap=True))
+    elif app:
+        layout.addWidget(label(f"{app.name} a fost dezinstalat, dar au rămas urme.", wrap=True))
+    if items:
+        layout.addWidget(label(f"Se scot din pornirea automată: {names}", wrap=True))
     tree = make_tree(["Folder rămas pe disc", "Dimensiune"], [540, 110])
     tree.setRootIsDecorated(False)
-    for folder, size in folders:
+    for folder, size, *on in folders:
         row = QTreeWidgetItem(tree, [folder, human(size)])
-        row.setCheckState(0, Qt.Checked)
+        row.setCheckState(0, Qt.Checked if all(on) else Qt.Unchecked)
         row.setToolTip(0, folder)
     if folders:
         layout.addWidget(label("Folderele bifate se mută în Coș, cu tot cu setările programului:", wrap=True))
+        if any(not all(on) for _, _, *on in folders):
+            layout.addWidget(label("Cele nebifate par să conțină un program întreg sau și altceva; "
+                                   "bifează-le doar dacă ești sigur.", "muted", True))
         layout.addWidget(tree)
     else:
         layout.addWidget(label("Nu a rămas niciun folder al lor pe disc."))
@@ -276,33 +338,141 @@ class UninstallPage(Page):
 
     def __init__(self, title, subtitle):
         super().__init__(title, subtitle)
-        self.pending = None
+        self.job = self.dialog = None
         self.poll = QTimer(self)
-        self.poll.setInterval(2000)
+        self.poll.setInterval(700)
         self.poll.timeout.connect(self.check_uninstalled)
 
     def begin_uninstall(self, app):
-        if not ask(self, "Dezinstalare", f"Pornești dezinstalarea pentru {app.name}?\n\n"
-                   "Se deschide dezinstalatorul oficial al programului.", "Dezinstalează"):
+        if self.job:
             return
-        folder = system.app_folder(app, climb=False)
-        # după dezinstalare legătura dintre program și intrare nu se mai poate afla
-        entries = system.startup_of(app)
-        if not system.run_uninstaller(app):
-            self.status.setText("Dezinstalatorul nu a putut fi pornit.")
+        gone = system.uninstaller_gone(app)
+        if not gone and not ask(self, "Dezinstalare", f"Pornești dezinstalarea pentru {app.name}?\n\n"
+                                "Se deschide dezinstalatorul oficial al programului.", "Dezinstalează"):
             return
-        self.pending = (app, folder, entries, time.monotonic() + 1800)
+        # după dezinstalare legătura dintre program și urmele lui nu se mai poate afla
+        self.job = {"app": app, "folder": system.app_location(app), "entries": system.startup_of(app)}
+        self.dialog = UninstallDialog(self, app.name, self.stop_waiting, self.launch)
+        if gone:
+            self.clean_up()
+        else:
+            self.launch()
+
+    def launch(self):
+        self.dialog.show_state("wait", "Se pornește dezinstalatorul…")
+        self.dialog.show()
+        self.job.update(tracker=None, idle=None, gone=None)
+        tracker, error = uninstall.start(self.job["app"])
+        if error:
+            self.poll.stop()
+            self.dialog.show_state("failed", "Nu s-a dezinstalat: ai refuzat permisiunea cerută de Windows."
+                                   if error == uninstall.REFUSED else
+                                   f"Dezinstalatorul nu a putut fi pornit (eroarea Windows {error}).")
+            return
+        self.job["tracker"] = tracker
         self.poll.start()
-        self.status.setText(f"Se așteaptă dezinstalarea pentru {app.name}…")
+
+    def stop_waiting(self):
+        """Fereastra de progres a fost închisă."""
+        waiting = self.dialog.state == "wait"
+        name = self.job["app"].name
+        self.poll.stop()
+        self.dialog.deleteLater()
+        self.job = self.dialog = None
+        self.activated()
+        if waiting:
+            self.status.setText(f"Nu mai urmăresc dezinstalarea pentru {name}. Apasă Reîncarcă după ce se termină.")
 
     def check_uninstalled(self):
-        app, folder, entries, deadline = self.pending
+        """Linia din registru spune dacă programul a fost scos; procesele, dacă dezinstalatorul mai lucrează."""
+        job, now = self.job, time.monotonic()
+        app, running = job["app"], job["tracker"].running()
+        self.dialog.tick()
         if not system.is_installed(app):
-            self.poll.stop()
+            job["gone"] = job["gone"] or now
+            waited = now - job["gone"]
             # unele dezinstalatoare mai șterg fișiere câteva secunde după ce dispar din registru
-            QTimer.singleShot(3000, lambda: self.after_uninstall(app, folder, entries))
-        elif time.monotonic() > deadline:
-            self.poll.stop()
+            if waited > 3 and (not running or waited > 20):
+                self.clean_up()
+            else:
+                self.dialog.show_state("wait", "Programul a dispărut din listă. Aștept să termine dezinstalatorul; "
+                                       "dacă are o fereastră deschisă, închide-o.")
+        elif running:
+            job["idle"] = None
+            self.dialog.show_state("wait", "Dezinstalatorul lucrează. Urmează pașii din fereastra lui.")
+        else:
+            job["idle"] = job["idle"] or now
+            if now - job["idle"] < 6:
+                return
+            if system.uninstaller_gone(app):  # a șters fișierele, dar și-a uitat linia
+                self.clean_up()
+            elif self.dialog.state != "failed":  # verificarea continuă, poate mai lucrează ceva în fundal
+                self.dialog.show_state("failed", f"{app.name} este încă instalat. Dezinstalatorul s-a închis fără "
+                                       "să îl scoată; poate ai apăsat Nu sau Anulare în fereastra lui.")
+
+    def run_job(self, fn, done):
+        """Ca run, dar așteaptă calculul mărimilor și arată erorile în fereastra de progres."""
+        if self.worker:
+            self.worker.requestInterruption()
+            QTimer.singleShot(100, lambda: self.run_job(fn, done))
+            return
+
+        def safe(progress, cancelled):
+            try:
+                return True, fn()
+            except Exception as e:
+                return False, f"{type(e).__name__}: {e}"
+        self.run(safe, lambda r: done(r[1]) if r[0] else self.dialog.show_state("done", f"Eroare: {r[1]}"))
+
+    def clean_up(self):
+        self.poll.stop()
+        app = self.job["app"]
+        self.dialog.show_state("work", "Caut resturi în celelalte foldere…")
+        self.dialog.show()
+
+        def look():
+            entries = [i for i in self.job["entries"] if system.startup_exists(i) and system.startup_orphan(i)]
+            return entries, [(f, system.folder_size(f), on) for f, on in leftovers.of_app(app, entries)]
+
+        def found(result):
+            entries, folders = result
+            if not entries and not folders and not system.is_installed(app):
+                self.report([], [], [], [], False)
+                return
+            chosen = choose_leftovers(self.dialog, entries, folders, app)
+            if chosen is None:
+                self.dialog.show_state("done", "Nu s-a șters nimic: ai renunțat."
+                                       if system.is_installed(app) else
+                                       "Programul a fost dezinstalat. Resturile au rămas, cum ai ales.")
+                return
+            self.dialog.show_state("work", "Se șterg resturile. Windows îți poate cere permisiunea…")
+            self.run_job(lambda: leftovers.purge(entries, chosen, app),
+                         lambda left: self.report(entries, chosen, *left))
+        self.run_job(look, found)
+
+    def report(self, entries, chosen, entries_left, folders_left, refused):
+        """Verifică pe disc și în registru, nu presupune."""
+        app, folder = self.job["app"], self.job["folder"]
+        still = system.is_installed(app)
+        out = ["✗ Linia programului a rămas în listă." if still else "✓ Programul nu mai apare în listă."]
+        if folder:
+            out.append(f"✗ Folderul programului a rămas: {folder}" if os.path.isdir(folder)
+                       else "✓ Folderul programului nu mai există.")
+        if chosen:
+            out.append(f"{'✗' if folders_left else '✓'} Foldere mutate în Coș: "
+                       f"{len(chosen) - len(folders_left)} din {len(chosen)}.")
+            out += [f"    rămas: {f}" for f in folders_left]
+        else:
+            out.append("✓ Niciun alt folder de șters.")
+        if entries:
+            out.append(f"{'✗' if entries_left else '✓'} Linii scoase din pornirea automată: "
+                       f"{len(entries) - len(entries_left)} din {len(entries)}.")
+        if refused:
+            out.append("Permisiunea Windows a fost refuzată.")
+        elif folders_left:
+            out.append("Un fișier e probabil folosit; reîncearcă după repornirea calculatorului.")
+        self.dialog.show_state("done", "\n".join(out))
+        self.activated()
 
     def drop_startup(self, item, done, tries=50):
         """Scoate intrarea din pornirea automată, la nevoie cu permisiunea Windows; done(eroare)."""
@@ -325,22 +495,6 @@ class UninstallPage(Page):
             else:
                 done("intrarea e tot acolo")
         check(tries)
-
-    def after_uninstall(self, app, folder, entries):
-        note = f"{app.name} a fost dezinstalat."
-        if folder and os.path.isdir(folder) and system.leftover_folder(app) == folder:
-            size = system.folder_size(folder)
-            if ask(self, "Resturi", f"{app.name} a fost dezinstalat, dar folderul lui a rămas:\n\n"
-                   f"{folder}\n{human(size)}\n\nÎl muți în Coș?", "Mută în Coș"):
-                files.trash_path(folder)
-                note += (" Folderul rămas nu a putut fi mutat complet; reîncearcă după repornire."
-                         if os.path.isdir(folder) else " Folderul rămas e în Coș.")
-        left = [i for i in entries if system.startup_exists(i) and system.startup_orphan(i)]
-        if left:
-            self.delete_dead(left, note + " ")
-            return
-        self.activated()
-        self.status.setText(note)
 
     def delete_dead(self, items, note=""):
         """Scoate liniile programelor dispărute și mută în Coș folderele rămase de la ele."""
@@ -748,9 +902,10 @@ class DuplicatePage(FilePage):
 class StartupPage(UninstallPage):
     def __init__(self):
         super().__init__("Pornire automată", "Debifează ce nu vrei să pornească odată cu Windows. "
-                         "Click dreapta pentru dezinstalare.")
+                         "Ctrl+clic sau Shift+clic selectează mai multe linii.")
         self.tree = make_tree(["Program", "Comandă", "Sursă"], [240, 300, 190], 1)
         self.tree.setRootIsDecorated(False)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.itemChanged.connect(self.toggle)
         self.tree.itemSelectionChanged.connect(self.update_buttons)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -767,14 +922,36 @@ class StartupPage(UninstallPage):
         self.apps = []
         self.update_buttons()
 
+    def chosen(self):
+        """Intrările selectate, în ordinea din tabel."""
+        rows = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        return [r.data(0, ROLE) for r in rows if r.isSelected()]
+
     def current(self):
-        rows = self.tree.selectedItems()
-        return rows[0].data(0, ROLE) if rows else None
+        """Intrarea selectată, doar dacă e una singură."""
+        items = self.chosen()
+        return items[0] if len(items) == 1 else None
 
     def allowed(self, item):
         return junk.is_admin() or not item.needs_admin
 
     def update_buttons(self):
+        items = self.chosen()
+        if len(items) > 1:
+            dead = [i for i in items if system.startup_orphan(i)]
+            self.uninstall_btn.setText(f"Șterge liniile moarte și resturile ({len(dead)})" if dead
+                                       else "Dezinstalează")
+            self.uninstall_btn.setEnabled(bool(dead))
+            self.remove_btn.setEnabled(True)
+            self.remove_btn.setToolTip("")
+            self.folder_btn.setEnabled(False)
+            text = f"{len(items)} linii selectate."
+            if not dead:
+                text += " Dezinstalarea merge pentru un singur program odată."
+            elif len(dead) < len(items):
+                text += f" Se șterg doar cele {len(dead)} moarte; programele existente rămân neatinse."
+            self.status.setText(text)
+            return
         item = self.current()
         app = system.find_app(item, self.apps) if item else None
         dead = bool(item) and system.startup_orphan(item)
@@ -814,13 +991,20 @@ class StartupPage(UninstallPage):
         row = self.tree.itemAt(pos)
         if not row:
             return
-        self.tree.setCurrentItem(row)
+        if not row.isSelected():  # clic dreapta pe o selecție multiplă o păstrează
+            self.tree.setCurrentItem(row)
         m = QMenu(self)
         for b in (self.uninstall_btn, self.remove_btn, self.folder_btn):
             m.addAction(b.text(), b.click).setEnabled(b.isEnabled())
         m.exec_(self.tree.viewport().mapToGlobal(pos))
 
     def uninstall(self):
+        items = self.chosen()
+        if len(items) > 1:
+            dead = [i for i in items if system.startup_orphan(i)]
+            if dead:
+                self.delete_dead(dead)
+            return
         item = self.current()
         app = system.find_app(item, self.apps) if item else None
         if app:
@@ -832,7 +1016,33 @@ class StartupPage(UninstallPage):
             window.pages[5].filter.setText(term)
             window.go(5)
 
+    def remove_many(self, items):
+        names = "\n".join("• " + i.name for i in items)
+        asks = sum(not self.allowed(i) for i in items)
+        text = f"Scoți aceste {len(items)} linii din pornirea automată?\n\n{names}\n\nProgramele rămân pe disc."
+        if asks:
+            text += f" Windows îți cere permisiunea de {asks} ori." if asks > 1 else " Windows îți cere permisiunea."
+        if not ask(self, "Scoate din listă", text, "Scoate"):
+            return
+        self.set_busy(True)
+
+        def step(left, error=None):
+            if error or not left:  # la refuz ne oprim, nu mai întrebăm pentru fiecare linie
+                self.activated()
+                self.set_busy(False)
+                self.update_buttons()
+                gone = sum(not system.startup_exists(i) for i in items)
+                self.status.setText(f"Linii scoase: {gone} din {len(items)}." + (f" Oprit: {error}." if error else ""))
+                return
+            self.status.setText(f"{left[0].name}: se scoate…")
+            self.drop_startup(left[0], lambda e: step(left[1:], e))
+        step(items)
+
     def remove(self):
+        items = self.chosen()
+        if len(items) > 1:
+            self.remove_many(items)
+            return
         item = self.current()
         if not item or not ask(self, "Scoate din listă", f"Scoți {item.name} din pornirea automată?\n\n"
                                + ("Programul nu mai există pe disc. " if system.startup_orphan(item)
@@ -926,13 +1136,21 @@ class AppsPage(UninstallPage):
         self.tree.setRootIsDecorated(False)
         self.tree.setSortingEnabled(True)
         self.tree.sortByColumn(0, Qt.AscendingOrder)
-        self.tree.itemSelectionChanged.connect(
-            lambda: self.remove_btn.setEnabled(bool(self.tree.selectedItems())))
+        self.tree.itemSelectionChanged.connect(self.update_button)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.menu)
         self.tree.held.connect(self.show_location)
         self.box.addWidget(self.tree)
         self.box.addWidget(self.status)
+
+    def update_button(self):
+        rows = self.tree.selectedItems()
+        gone = bool(rows) and system.uninstaller_gone(rows[0].data(0, ROLE))
+        self.remove_btn.setEnabled(bool(rows))
+        self.remove_btn.setText("Șterge linia și resturile" if gone else "Dezinstalează")
+        if gone:
+            self.status.setText(f"{rows[0].text(0)}: dezinstalatorul nu mai există pe disc. "
+                                "Poți șterge linia și resturile.")
 
     def show_location(self, row, pos):
         text = system.app_location(row.data(0, ROLE)) or "Locația nu este cunoscută"
@@ -952,6 +1170,9 @@ class AppsPage(UninstallPage):
             row.setData(0, ROLE, a)
             row.setData(3, SORT, a.size)
             row.setToolTip(0, a.name)
+            if system.uninstaller_gone(a):
+                row.setForeground(0, QColor("#b3402a"))
+                row.setToolTip(0, a.name + "\nDezinstalatorul nu mai există pe disc")
             row.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.setSortingEnabled(True)
         self.apply_filter()
@@ -990,7 +1211,7 @@ class AppsPage(UninstallPage):
                     lambda: os.startfile(folder)).setEnabled(bool(folder))
         m.addAction("Copiază locația", lambda: self.copy_location(folder)).setEnabled(bool(folder))
         m.addSeparator()
-        m.addAction("Dezinstalează", self.uninstall)
+        m.addAction(self.remove_btn.text(), self.uninstall)
         return m
 
     def apply_filter(self, *_):

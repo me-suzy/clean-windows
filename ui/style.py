@@ -30,11 +30,12 @@ QTreeWidget { background: #ffffff; border: 1px solid #dde6e4; border-radius: 8px
     alternate-background-color: #f8fbfa; }
 QTreeWidget::item { padding: 6px 4px; }
 QTreeWidget::item:disabled { color: #93a19f; }
-QTreeWidget::item:selected { background: #d9eeea; color: #1d2b2a; }
+QTreeWidget::item:selected { background: #2f5f58; color: #ffffff; }
 QTreeWidget::indicator, QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #8fa3a0; border-radius: 3px;
     background: #ffffff; }
 QTreeWidget::indicator:checked, QCheckBox::indicator:checked { background: #0b7a68; border-color: #0b7a68; image: url("CHECK"); }
 QTreeWidget::indicator:indeterminate { background: #8fc4ba; border-color: #0b7a68; }
+QTreeWidget::indicator:checked:selected { border-color: #ffffff; }
 QMenu { background: #ffffff; border: 1px solid #c5d2cf; padding: 4px; }
 QMenu::item { padding: 7px 22px; }
 QMenu::item:selected { background: #d9eeea; }

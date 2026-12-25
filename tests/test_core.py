@@ -481,3 +481,46 @@ def test_app_location(tmp_path):
     assert system.app_location(app("x", cmd="MsiExec.exe /X{1}")) is None
     windows = os.environ["SystemRoot"]
     assert system.app_location(app("x", cmd=f'"{windows}\\System32\\msiexec.exe" /X')) is None
+
+
+def test_uninstaller_gone(tmp_path):
+    exe = make(tmp_path / "unins000.exe")
+    assert not system.uninstaller_gone(app("a", cmd=f'"{exe}" /S'))
+    assert system.uninstaller_gone(app("a", cmd=f'"{tmp_path}\\nu\\unins000.exe"'))
+    for cmd in ("MsiExec.exe /X{1}", r"C:\Program Files\fara extensie", r"\\server\x\u.exe", ""):
+        assert not system.uninstaller_gone(app("a", cmd=cmd))
+    free = next(c for c in "QWXYJKLMNOP" if not os.path.exists(c + ":\\"))
+    assert not system.uninstaller_gone(app("a", cmd=free + r":\p\unins000.exe"))
+
+
+def test_leftovers_of_app(fake_pc, monkeypatch):
+    make(fake_pc / "Local/HitPaw Software/HitPawFotorPea/x")
+    make(fake_pc / "Roaming/HitPaw Edimakor/x")
+    make(fake_pc / "PF86/InstallShield Installation Information/x/y")
+    hitpaw = app("HitPaw FotorPea 4.2.1", r'"E:\Program Files (x86)\HitPaw\HitPaw FotorPea\unins000.exe"')
+    monkeypatch.setattr(system, "list_apps", lambda: [hitpaw])
+    assert leftovers.of_app(hitpaw) == [(str(fake_pc / "Local/HitPaw Software/HitPawFotorPea"), True)]
+    shield = app("Ceva Program", f'"{fake_pc}\\PF86\\InstallShield Installation Information\\x\\setup.exe"')
+    assert leftovers.of_app(shield) == []
+
+
+def test_whole_program_is_not_ticked(fake_pc, monkeypatch):
+    exe = make(fake_pc / "PF/Arhivator/arhivator.exe")
+    whole = app("Arhivator", f'"{exe.parent}\\uninstall.exe"', str(exe.parent))
+    monkeypatch.setattr(system, "list_apps", lambda: [whole])
+    assert [on for _, on in leftovers.of_app(whole)] == [False]
+    monkeypatch.setattr(system, "list_apps", lambda: [])
+    assert [on for _, on in leftovers.of_app(whole)] == [True]
+
+
+def test_elevated_request_refuses_installed_app(fake_pc, monkeypatch):
+    exe = make(fake_pc / "PF/Firma/Viu/unins000.exe")
+    live = app("Viu Program", f'"{exe}"', str(exe.parent))
+    live.hive, live.key = system.HKLM, "Viu"
+    monkeypatch.setattr(system, "list_apps", lambda: [live])
+    touched = []
+    monkeypatch.setattr(leftovers, "trash_path", touched.append)
+    monkeypatch.setattr(system.subprocess, "run", lambda *a, **k: touched.append(a))
+    text = leftovers.json.dumps({"entries": [], "folders": [str(exe.parent)], "app": leftovers.asdict(live)})
+    leftovers.apply_request(text)
+    assert touched == []

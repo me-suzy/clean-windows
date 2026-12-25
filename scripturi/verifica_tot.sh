@@ -8,7 +8,8 @@ python scripturi/test_dezinstalare.py & c=$!
 python scripturi/test_bife.py & d=$!
 python scripturi/test_aplicatii.py & e=$!
 python scripturi/test_resturi.py & f=$!
+python scripturi/test_progres.py & g=$!
 r=0
-for p in $a $b $c $d $e $f; do wait $p || r=1; done
+for p in $a $b $c $d $e $f $g; do wait $p || r=1; done
 [ $r = 0 ] && echo "TOTUL E IN REGULA" || echo "EXISTA ERORI"
 exit $r
