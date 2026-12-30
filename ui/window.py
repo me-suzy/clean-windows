@@ -539,15 +539,19 @@ class UninstallPage(Page):
 class DriveCard(QFrame):
     opened = pyqtSignal()
 
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton:
+    def mousePressEvent(self, event):
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        # la dublu clic, al doilea clic vine după ce pagina s-a schimbat deja
+        if event.button() == Qt.LeftButton and self.isVisible() and self.rect().contains(event.pos()):
             self.opened.emit()
 
 
 class HomePage(Page):
     def __init__(self, go_clean, scan_drive):
         super().__init__("Stare sistem", "Spațiul de pe discuri și încărcarea calculatorului. "
-                         "Dublu clic pe un disc îl scanează doar pe el.")
+                         "Clic pe un disc îl scanează doar pe el.")
         self.scan_drive = scan_drive
         self.grid = QGridLayout()
         self.grid.setSpacing(12)
@@ -568,7 +572,7 @@ class HomePage(Page):
             if drive:
                 frame.setProperty("drive", True)
                 frame.setCursor(Qt.PointingHandCursor)
-                frame.setToolTip(f"Dublu clic: scanează doar {key}")
+                frame.setToolTip(f"Clic: scanează doar {key}")
                 frame.opened.connect(lambda: self.scan_drive(key))
             v = QVBoxLayout(frame)
             v.setContentsMargins(18, 16, 18, 16)

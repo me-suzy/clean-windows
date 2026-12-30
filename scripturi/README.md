@@ -14,7 +14,7 @@ Python și PowerShell se rulează direct; fișierele `.sh` au nevoie de Git Bash
 | `test_aplicatii.py` | Trage coloanele și verifică locația programului în pagina Aplicații |
 | `test_resturi.py` | Șterge liniile moarte și resturile unui program fals |
 | `test_progres.py` | Urmărește dezinstalarea a trei programe false: fără dezinstalator, anulată, lentă |
-| `test_disc.py` | Dublu clic real pe un disc din Stare sistem; doar scanează |
+| `test_disc.py` | Clic și dublu clic pe un disc din Stare sistem; doar scanează |
 | `imbina_capturi.py` | Unește capturile într-o imagine |
 | `test_lansator.ps1` | Pornește și închide aplicația prin `Porneste.bat` |
 
@@ -40,4 +40,4 @@ Modificările făcute în cod, în ordine. Sunt deja aplicate, iar la o nouă ru
 `ajustari_aplicate.py`, `adauga_categorii.py`, `adauga_discuri.py`, `adauga_marimi.py`,
 `adauga_dezinstalare.py`, `corectii_aplicate.py`, `repara_bife.py`, `adauga_locatie.py`,
 `adauga_windows_appdata.py`, `lista_in_fundal.py`, `curata_pornirea.py`, `sterge_resturi.py`,
-`selectie_multipla.py`, `dezinstalare_completa.py`, `scaneaza_un_disc.py`.
+`selectie_multipla.py`, `dezinstalare_completa.py`, `scaneaza_un_disc.py`, `un_singur_clic.py`.
